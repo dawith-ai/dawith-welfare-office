@@ -58,6 +58,39 @@ async function pdfFormBuffer() {
   return Buffer.from(await document.save());
 }
 
+async function scannedPdfFormBuffer() {
+  const { createCanvas } = await import('@napi-rs/canvas');
+  const canvas = createCanvas(1190, 1684);
+  const context = canvas.getContext('2d');
+  context.fillStyle = '#fff';
+  context.fillRect(0, 0, canvas.width, canvas.height);
+  context.fillStyle = '#111';
+  context.strokeStyle = '#111';
+  context.lineWidth = 2;
+  context.font = 'bold 34px sans-serif';
+  context.fillText('복지서비스 신청서', 110, 190);
+  context.font = '28px sans-serif';
+  const left = 110;
+  const labelEdge = 430;
+  const right = 1080;
+  const top = 300;
+  const middle = 410;
+  const bottom = 520;
+  for (const y of [top, middle, bottom]) {
+    context.beginPath(); context.moveTo(left, y); context.lineTo(right, y); context.stroke();
+  }
+  for (const x of [left, labelEdge, right]) {
+    context.beginPath(); context.moveTo(x, top); context.lineTo(x, bottom); context.stroke();
+  }
+  context.fillText('이름', 220, 370);
+  context.fillText('연락처', 200, 480);
+  const document = await PDFDocument.create();
+  const page = document.addPage([595, 842]);
+  const image = await document.embedPng(canvas.toBuffer('image/png'));
+  page.drawImage(image, { x: 0, y: 0, width: 595, height: 842 });
+  return Buffer.from(await document.save());
+}
+
 test('홈에서 비AI 로컬 도구를 검색하고 분류할 수 있다', async ({ page }) => {
   await page.goto('/');
   await expect(page).toHaveTitle(/Dawith 복지 업무 도구함/);
@@ -200,6 +233,81 @@ test('PDF 데모 양식에서 입력 필드와 밑줄을 찾아 기관 양식함
   expect(countDarkPixels(widgetField), 'PDF widget value should be visible inside its detected box').toBeGreaterThan(2);
   expect(countDarkPixels(staticField, { staticField: true }), 'PDF static value should be visible over the detected underline').toBeGreaterThan(2);
   await renderedPdf.destroy();
+});
+
+test('스캔 PDF 표의 이름 칸을 OCR로 찾아 입력한 뒤 해당 칸 안에 작성한다', async ({ page }) => {
+  await page.goto('/');
+  await page.locator('.tool-card[data-tool="institution-forms"]').click();
+  await page.locator('#formInstitution').fill('스캔 양식 테스트 기관');
+  await page.locator('#formUpload').setInputFiles({ name: '복지서비스신청서.pdf', mimeType: 'application/pdf', buffer: await scannedPdfFormBuffer() });
+  const analysisResponse = page.waitForResponse((response) => response.url().includes('/api/document-templates/analyze'));
+  await page.locator('#formAnalyze').click();
+  const response = await analysisResponse;
+  const analysis = await response.json();
+  expect(response.ok(), `Scanned PDF analysis returned ${response.status()}: ${JSON.stringify(analysis)}`).toBe(true);
+  const nameField = analysis?.analysis?.fields.find((field) => field.type === 'pdf-ocr' && field.label === '이름');
+  expect(nameField, `Scanned PDF fields were not detected: ${JSON.stringify(analysis?.analysis)}`).toBeDefined();
+  expect(nameField.width).toBeGreaterThan(100);
+  await expect(page.locator('#formAnalysis')).toContainText('OCR');
+  await page.locator('#formSave').click();
+  await expect(page.locator('#formFillPanel')).toContainText('이름');
+  await page.locator(`[data-form-field="${nameField.key}"]`).fill('홍길동');
+  const renderRequestPromise = page.waitForRequest((request) => request.url().includes('/api/document-templates/') && request.url().endsWith('/render'));
+  const downloadPromise = page.waitForEvent('download');
+  await page.locator('#formRender').click();
+  const download = await downloadPromise;
+  const renderRequest = await renderRequestPromise;
+  expect(renderRequest.postDataJSON().fields[nameField.key]).toBe('홍길동');
+  expect(renderRequest.postDataJSON().textImages[nameField.key]).toMatch(/^iVBOR/);
+
+  const outputBytes = await readFile(await download.path());
+  const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
+  const rendered = await pdfjs.getDocument({ data: new Uint8Array(outputBytes), useWorkerFetch: false, isEvalSupported: false, disableFontFace: true }).promise;
+  const renderedPage = await rendered.getPage(1);
+  const scale = 2;
+  const viewport = renderedPage.getViewport({ scale });
+  const { createCanvas } = await import('@napi-rs/canvas');
+  const canvas = createCanvas(viewport.width, viewport.height);
+  await renderedPage.render({ canvasContext: canvas.getContext('2d'), viewport }).promise;
+  const pixels = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data;
+  const x0 = Math.floor(nameField.x * scale);
+  const x1 = Math.ceil((nameField.x + nameField.width) * scale);
+  const y0 = Math.floor(viewport.height - (nameField.y + nameField.height) * scale);
+  const y1 = Math.ceil(viewport.height - nameField.y * scale);
+  let darkPixels = 0;
+  for (let y = y0; y < y1; y += 1) for (let x = x0; x < x1; x += 1) {
+    const offset = (y * canvas.width + x) * 4;
+    if (pixels[offset] < 80 && pixels[offset + 1] < 80 && pixels[offset + 2] < 80) darkPixels += 1;
+  }
+  expect(darkPixels, 'OCR-detected value should appear inside the empty table cell').toBeGreaterThan(2);
+  await rendered.destroy();
+});
+
+test('공개 복지관 PDF를 화면에서 등록하고 실제 신청서에 작성한다', async ({ page }) => {
+  test.skip(!process.env.WELFARE_REAL_FORM_PATH, 'Set WELFARE_REAL_FORM_PATH to a public blank welfare-center PDF.');
+  const sourcePdf = await readFile(process.env.WELFARE_REAL_FORM_PATH);
+  await page.goto('/');
+  await page.locator('.tool-card[data-tool="institution-forms"]').click();
+  await page.locator('#formInstitution').fill('성남시 한마음복지관 (공개 빈 서식 검증)');
+  await page.locator('#formUpload').setInputFiles({ name: '한마음복지관-ABA부모대학-수강신청서.pdf', mimeType: 'application/pdf', buffer: sourcePdf });
+  const analysisResponse = page.waitForResponse((response) => response.url().includes('/api/document-templates/analyze'));
+  await page.locator('#formAnalyze').click();
+  const response = await analysisResponse;
+  const analysis = await response.json();
+  expect(response.ok(), `Real welfare PDF analysis returned ${response.status()}: ${JSON.stringify(analysis)}`).toBe(true);
+  expect(analysis.analysis.fieldCount).toBeGreaterThan(0);
+  const nameField = analysis.analysis.fields.find((field) => field.type === 'pdf-ocr' && field.label === '이름');
+  expect(nameField, 'The public application should expose an OCR-detected name field').toBeDefined();
+  await page.locator('#formSave').click();
+  await expect(page.locator('#formFillPanel')).toContainText('9개 항목', { timeout: 60000 });
+  await page.locator(`[data-form-field="${nameField.key}"]`).fill('홍길동');
+  const downloadPromise = page.waitForEvent('download');
+  await page.locator('#formRender').click();
+  const download = await downloadPromise;
+  expect(download.suggestedFilename()).toBe('한마음복지관-ABA부모대학-수강신청서_작성본.pdf');
+  const output = await PDFDocument.load(await readFile(await download.path()));
+  expect(output.getPageCount()).toBe(4);
+  expect(output.getForm().getFields()).toHaveLength(0);
 });
 
 test('왼쪽 분류를 누르면 머리말과 도구 목록이 함께 바뀐다', async ({ page }) => {

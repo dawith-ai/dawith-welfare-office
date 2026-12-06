@@ -1,5 +1,6 @@
 import path from 'node:path';
 import fs from 'node:fs';
+import os from 'node:os';
 import { fileURLToPath } from 'node:url';
 import JSZip from 'jszip';
 import { PatchType, TextRun, patchDocument } from 'docx';
@@ -191,6 +192,165 @@ function estimatePdfTextWidth(text, fontSize) {
   }, 0);
 }
 
+let koreanOcrWorkerPromise;
+const koreanOcrCachePath = path.join(os.tmpdir(), 'dawith-welfare-office', 'tesseract');
+
+async function getKoreanOcrWorker() {
+  if (!koreanOcrWorkerPromise) {
+    koreanOcrWorkerPromise = (async () => {
+      fs.mkdirSync(koreanOcrCachePath, { recursive: true });
+      const [{ createWorker, PSM }, { default: languageData }] = await Promise.all([
+        import('tesseract.js'),
+        import('@tesseract.js-data/kor'),
+      ]);
+      const worker = await createWorker('kor', 1, { langPath: languageData.langPath, gzip: languageData.gzip, cachePath: koreanOcrCachePath });
+      await worker.setParameters({ tessedit_pageseg_mode: String(PSM.SPARSE_TEXT), preserve_interword_spaces: '1' });
+      return worker;
+    })().catch((error) => {
+      koreanOcrWorkerPromise = null;
+      throw error;
+    });
+  }
+  return koreanOcrWorkerPromise;
+}
+
+function groupPixelLines(counts, threshold, maxGap = 2) {
+  const groups = [];
+  let start = -1;
+  let end = -1;
+  for (let index = 0; index < counts.length; index += 1) {
+    if (counts[index] >= threshold) {
+      if (start < 0) start = index;
+      end = index;
+    } else if (start >= 0 && index - end > maxGap) {
+      groups.push(Math.round((start + end) / 2));
+      start = -1;
+    }
+  }
+  if (start >= 0) groups.push(Math.round((start + end) / 2));
+  return groups;
+}
+
+function scannedPdfHorizontalLines(image) {
+  const { width, height, data } = image;
+  const rows = new Uint32Array(height);
+  for (let y = 0; y < height; y += 1) {
+    for (let x = 0; x < width; x += 1) {
+      const offset = (y * width + x) * 4;
+      if (data[offset] < 85 && data[offset + 1] < 85 && data[offset + 2] < 85) rows[y] += 1;
+    }
+  }
+  return groupPixelLines(rows, width * 0.24, 2);
+}
+
+function scannedPdfVerticalLines(image, top, bottom) {
+  const { width, data } = image;
+  const height = bottom - top;
+  if (height < 12) return [];
+  const columns = new Uint32Array(width);
+  for (let y = top; y < bottom; y += 1) {
+    for (let x = 0; x < width; x += 1) {
+      const offset = (y * width + x) * 4;
+      if (data[offset] < 85 && data[offset + 1] < 85 && data[offset + 2] < 85) columns[x] += 1;
+    }
+  }
+  return groupPixelLines(columns, height * 0.62, 1);
+}
+
+const OCR_FORM_LABELS = [
+  [/이름|성명/, '이름'],
+  [/생년월일|주민등록번호/, '생년월일'],
+  [/전화번호|휴대전화|연락처/, '연락처'],
+  [/이메일|전자우편/, '이메일'],
+  [/주소/, '주소'],
+  [/학교|유치원/, '학교·유치원'],
+  [/장애명|진단명/, '장애명·진단명'],
+  [/인지/, '인지'],
+  [/운동/, '운동'],
+  [/의사소통/, '의사소통'],
+  [/사회성/, '사회성'],
+];
+
+function inferScannedPdfFields({ ocrPages, pageSizes, imagePages }) {
+  const fields = [];
+  for (const { pageIndex, lines, words } of ocrPages) {
+    const image = imagePages[pageIndex];
+    const { width, height, scale } = pageSizes[pageIndex];
+    const horizontal = scannedPdfHorizontalLines(image);
+    for (const line of lines) {
+      const text = String(line.text || '').replace(/[\s:：*·ㆍ]/g, '');
+      const entry = OCR_FORM_LABELS.find(([pattern]) => pattern.test(text));
+      if (!entry) continue;
+      const bbox = line.bbox;
+      const top = horizontal.filter((value) => value <= bbox.y0 + 2).at(-1);
+      const bottom = horizontal.find((value) => value >= bbox.y1 - 2);
+      if (!Number.isFinite(top) || !Number.isFinite(bottom) || bottom - top < 22 || bottom - top > height * 0.15) continue;
+      const vertical = scannedPdfVerticalLines(image, top, bottom);
+      const centerX = (bbox.x0 + bbox.x1) / 2;
+      const labelRightIndex = vertical.findIndex((value) => value > centerX);
+      if (labelRightIndex < 1 || labelRightIndex + 1 >= vertical.length) continue;
+      const x0 = vertical[labelRightIndex];
+      const x1 = vertical[labelRightIndex + 1];
+      const rowHeight = bottom - top;
+      const cellWidth = x1 - x0;
+      if (cellWidth < rowHeight * 1.5 || cellWidth > width * 0.7) continue;
+      const inset = Math.max(3, Math.round(scale * 1.7));
+      const inner = { x0: x0 + inset, x1: x1 - inset, y0: top + inset, y1: bottom - inset };
+      const content = words.filter((word) => word.confidence >= 42 && word.bbox.x0 >= inner.x0 && word.bbox.x1 <= inner.x1 && word.bbox.y0 >= inner.y0 && word.bbox.y1 <= inner.y1);
+      const isPrintedChoiceHint = (value) => /^[\s.[\]()/·ㆍ_＿0-9남여년월일-]+$/.test(value);
+      if (content.some((word) => !isPrintedChoiceHint(word.text))) continue;
+
+      const pageHeight = pageSizes[pageIndex].pdfHeight;
+      fields.push({
+        key: `pdf_ocr_${fields.length + 1}`,
+        label: entry[1],
+        type: 'pdf-ocr',
+        pageIndex,
+        x: inner.x0 / scale,
+        y: pageHeight - inner.y1 / scale,
+        width: (inner.x1 - inner.x0) / scale,
+        height: (inner.y1 - inner.y0) / scale,
+        fontSize: Math.max(8, Math.min(12, (inner.y1 - inner.y0) / scale * 0.42)),
+        required: false,
+        confidence: 'inferred',
+      });
+    }
+  }
+  return fields;
+}
+
+async function analyzeScannedPdf(pdf, pageTexts) {
+  const { createCanvas } = await import('@napi-rs/canvas');
+  const worker = await getKoreanOcrWorker();
+  const ocrPages = [];
+  const imagePages = [];
+  const pageSizes = [];
+  const ocrText = Array(pdf.numPages).fill('');
+  const scale = 2.4;
+  for (let pageIndex = 0; pageIndex < pdf.numPages; pageIndex += 1) {
+    if (pageTexts[pageIndex]?.trim()) continue;
+    const page = await pdf.getPage(pageIndex + 1);
+    const viewport = page.getViewport({ scale });
+    const canvas = createCanvas(Math.ceil(viewport.width), Math.ceil(viewport.height));
+    const context = canvas.getContext('2d');
+    await page.render({ canvasContext: context, viewport }).promise;
+    const image = context.getImageData(0, 0, canvas.width, canvas.height);
+    const { data } = await worker.recognize(canvas.toBuffer('image/png'), {}, { blocks: true });
+    const lines = [];
+    const words = [];
+    for (const block of data.blocks || []) for (const paragraph of block.paragraphs || []) for (const line of paragraph.lines || []) {
+      lines.push(line);
+      words.push(...line.words);
+    }
+    ocrPages.push({ pageIndex, lines, words });
+    imagePages[pageIndex] = image;
+    pageSizes[pageIndex] = { scale, width: canvas.width, height: canvas.height, pdfHeight: page.view[3] - page.view[1] };
+    ocrText[pageIndex] = data.text || '';
+    page.cleanup();
+  }
+  return { fields: inferScannedPdfFields({ ocrPages, pageSizes, imagePages }), text: ocrText.join('\n') };
+}
+
 export async function analyzeImportedTemplate({ fileName, data } = {}) {
   const format = extension(fileName);
   const buffer = validateData(data);
@@ -229,7 +389,6 @@ export async function analyzeImportedTemplate({ fileName, data } = {}) {
         widgetPositions.set(annotation.fieldName, { pageIndex, x: x0, y: y0, width: x1 - x0, height: y1 - y0 });
       }
     }
-    await pdf.destroy();
     const pdfDocument = await PDFDocument.load(buffer);
     const pdfFields = pdfDocument.getForm().getFields();
     const widgets = pdfFields.filter((field) => field.constructor.name === 'PDFTextField' && widgetPositions.has(field.getName())).map((field, index) => ({ key: field.getName(), label: field.getName().split('.').at(-1), type: 'pdf-widget', widgetType: field.constructor.name, ...widgetPositions.get(field.getName()), required: false, confidence: 'observed', order: index + 1 }));
@@ -245,11 +404,24 @@ export async function analyzeImportedTemplate({ fileName, data } = {}) {
         staticFields.push({ key: `pdf_${staticFields.length + 1}`, label, type: 'pdf-static', sourceText: match[0], pageIndex, x: Number(item.transform?.[4] || 0) + estimatePdfTextWidth(source.slice(0, valueStart), fontSize), y: Number(item.transform?.[5] || 0), width: Math.max(30, estimatePdfTextWidth(match[2], fontSize)), fontSize, required: false, confidence: 'inferred' });
       }
     }
-    const fields = [...widgets, ...staticFields].slice(0, 80).map((field, index) => ({ ...field, order: index + 1 }));
+    let scannedPdfText = '';
+    let fields = [...widgets, ...staticFields].slice(0, 80);
+    if (pageTexts.some((text) => !text.trim())) {
+      try {
+        const scanned = await analyzeScannedPdf(pdf, pageTexts);
+        fields = [...fields, ...scanned.fields].slice(0, 80);
+        scannedPdfText = scanned.text;
+      } catch (error) {
+        if (process.env.NODE_ENV === 'test') console.error('Scanned PDF OCR failed:', error?.stack || error);
+      }
+    }
+    await pdf.destroy();
+    fields = fields.map((field, index) => ({ ...field, order: index + 1 }));
     const warnings = [];
     if (pdfFields.length > widgets.length) warnings.push('체크박스·선택 목록이나 위치를 확인할 수 없는 PDF 폼 항목은 자동 작성 대상에서 제외했습니다.');
-    if (!fields.length) warnings.push('PDF에서 입력 필드를 자동으로 찾지 못했습니다. 스캔본은 OCR이 필요합니다.');
-    return { format: 'pdf', fileName: path.basename(fileName), size: buffer.length, pages: pdfDocument.getPageCount(), fields, fieldCount: fields.length, ready: fields.length > 0, warnings, guidance: 'PDF 텍스트 입력 필드와 밑줄 입력란을 찾아 로컬 양식함에 등록합니다.', sourceFormat: 'pdf', outputFormat: 'pdf', outputData: buffer, extractedText: pageTexts.join('\n') };
+    if (fields.some((field) => field.type === 'pdf-ocr')) warnings.push('OCR로 표의 빈 입력 칸을 추정했습니다. 작성본은 원본과 대조해 확인하세요.');
+    if (!fields.length) warnings.push('PDF에서 입력 필드를 찾지 못했습니다. 직접 입력할 수 있는 PDF 텍스트 필드나 선명한 표 양식인지 확인하세요.');
+    return { format: 'pdf', fileName: path.basename(fileName), size: buffer.length, pages: pdfDocument.getPageCount(), fields, fieldCount: fields.length, ready: fields.length > 0, warnings, guidance: 'PDF 입력 필드·밑줄·스캔 표의 빈 칸을 찾아 로컬 양식함에 등록합니다.', sourceFormat: 'pdf', outputFormat: 'pdf', outputData: buffer, extractedText: [pageTexts.join('\n'), scannedPdfText].filter(Boolean).join('\n') };
   }
   throw new Error('template_format_unsupported');
 }
@@ -272,7 +444,7 @@ export async function renderImportedTemplate({ fileName, data, fields = {}, defi
     for (const definition of definitions) {
       const value = String(fields[definition.key] ?? '');
       if (!value) continue;
-      if (!['pdf-widget', 'pdf-static'].includes(definition.type) || !textImages[definition.key] || !Number.isFinite(definition.pageIndex)) continue;
+      if (!['pdf-widget', 'pdf-static', 'pdf-ocr'].includes(definition.type) || !textImages[definition.key] || !Number.isFinite(definition.pageIndex)) continue;
       const page = document.getPages()[definition.pageIndex];
       if (!page) continue;
       const width = Math.max(20, Number(definition.width || 0));
