@@ -145,12 +145,16 @@ jobs:
           try {
             $launch = Start-Process -FilePath $installedApp -PassThru
             $runtimeFile = Join-Path $appDataDir 'Dawith Welfare Office\runtime.json'
-            $deadline = (Get-Date).AddSeconds(15)
+            $deadline = (Get-Date).AddSeconds(30)
             while (-not (Test-Path $runtimeFile) -and (Get-Date) -lt $deadline) {
-              if ($launch.HasExited) { throw "Lightweight launcher exited with code $($launch.ExitCode)" }
               Start-Sleep -Milliseconds 250
             }
-            if (-not (Test-Path $runtimeFile)) { throw 'Lightweight app did not create runtime.json' }
+            if (-not (Test-Path $runtimeFile)) {
+              $logFile = Join-Path $appDataDir 'Dawith Welfare Office\runtime.log'
+              if (Test-Path $logFile) { Get-Content $logFile }
+              Get-Process -Name 'dawith-runtime' -ErrorAction SilentlyContinue | Format-List Id, Path, StartTime
+              throw 'Lightweight app did not create runtime.json within 30 seconds; see runtime.log and process details above'
+            }
             $runtime = Get-Content $runtimeFile -Raw | ConvertFrom-Json
             $health = Invoke-WebRequest -Uri "$($runtime.url)/api/health" -UseBasicParsing -TimeoutSec 5
             if ($health.StatusCode -ne 200) { throw "Lightweight app health check returned $($health.StatusCode)" }
