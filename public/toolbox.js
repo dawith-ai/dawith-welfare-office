@@ -7,6 +7,7 @@ const toolCatalog = [
   { id: 'document-convert', category: 'document', mark: 'CONV', name: '문서 형식 변환', description: 'TXT·Markdown·HTML·CSV 파일을 서로 바꿔 저장합니다.', keywords: '변환 확장자 txt markdown md html csv 문서 파일 형식', label: 'CONVERSION' },
   { id: 'hwp-inspector', category: 'document', mark: 'HWP', name: '한글 양식 확인', description: 'HWP·HWPX 기관 양식을 이 기기에서 열고 내용을 확인합니다.', keywords: '한글 hwp hwpx hml 양식 문서 텍스트 추출', label: 'DOCUMENT' },
   { id: 'template-studio', category: 'document', mark: 'FORM', name: '기관 문서 양식', description: '기관명·담당자를 저장해 회의록·계획서 머리말을 자동으로 채웁니다.', keywords: '기관 양식 사업계획서 결과보고서 회의록 문서 초안 템플릿 머리말 기관명 담당자', label: 'DOCUMENT TEMPLATE' },
+  { id: 'institution-forms', category: 'document', mark: 'FORM', name: '기관 양식함', description: 'HWP·HWPX·PDF 양식을 분석해 등록하고 필요할 때 작성합니다.', keywords: '한글 hwp hwpx pdf 양식 기관 서식 문서 등록 분석 작성 자동 채우기', label: 'FORM LIBRARY' },
   { id: 'image-resize', category: 'image', mark: 'IMG', name: '이미지 크기 조절', description: '게시판·보고서 규격에 맞춰 크기를 바꿉니다.', keywords: '이미지 사진 크기 리사이즈', label: 'IMAGE' },
   { id: 'image-compress', category: 'image', mark: 'IMG', name: '이미지 용량 줄이기', description: '화질을 보면서 파일 크기를 줄입니다.', keywords: '이미지 사진 압축 용량', label: 'IMAGE' },
   { id: 'image-privacy', category: 'image', mark: 'SAFE', name: '사진 정보 지우기', description: '사진 속 위치·촬영정보를 제거해 새 파일로 저장합니다.', keywords: '이미지 사진 개인정보 exif 메타데이터 보안', label: 'IMAGE' },
@@ -152,6 +153,7 @@ function renderWorkspace(tool) {
   if (tool.id === 'document-convert') return renderDocumentConvertWorkspace(tool);
   if (tool.id === 'hwp-inspector') return renderHwpWorkspace(tool);
   if (tool.id === 'template-studio') return renderTemplateStudio(tool);
+  if (tool.id === 'institution-forms') return renderInstitutionForms(tool);
   if (tool.id === 'image-resize' || tool.id === 'image-compress' || tool.id === 'image-privacy' || tool.id === 'image-rotate') return renderImageWorkspace(tool);
   if (tool.id === 'text-tools') return renderTextWorkspace(tool);
   if (tool.id === 'age-calculator') return renderAgeWorkspace(tool);
@@ -167,6 +169,12 @@ function renderWorkspace(tool) {
 
 function renderDocumentConvertWorkspace(tool) {
   return `${toolHeader(tool, '문서 형식을 바꿔 저장하기', '간단한 문서 파일은 이 PC에서 바로 변환합니다. 원본 파일은 바뀌지 않습니다.')}<div class="tool-layout convert-layout"><section class="tool-panel"><div class="panel-heading"><div><h2>변환할 파일</h2><p>TXT·Markdown·HTML·CSV·JSON 텍스트 파일을 지원합니다.</p></div><span id="convertFileSummary" class="muted-text">선택 전</span></div><div id="convertDropzone" class="dropzone"><div><span class="dropzone-mark">↔</span><b>파일을 놓으세요</b><p>파일 내용은 브라우저 메모리에서만 읽습니다.</p><label class="file-button"><input id="convertInput" type="file" accept=".txt,.md,.markdown,.html,.htm,.csv,.json,text/plain,text/markdown,text/html,text/csv,application/json" />파일 선택</label></div></div><div id="convertNotice"></div><label class="preview-label" for="convertPreview">미리보기</label><pre id="convertPreview" class="convert-preview">파일을 선택하면 변환 전 내용이 표시됩니다.</pre></section><aside class="tool-panel"><div class="panel-heading"><div><h2>저장 형식</h2><p>기관 내부 공유에 맞는 확장자를 고르세요.</p></div></div><div class="control-group"><label for="convertFormat">변환 형식</label><select id="convertFormat" class="wide-input"><option value="txt">일반 텍스트 (.txt)</option><option value="md">Markdown (.md)</option><option value="html">웹 문서 (.html)</option><option value="csv">표 데이터 (.csv)</option></select></div><div class="control-group"><label for="convertOutputName">저장할 이름</label><input id="convertOutputName" class="wide-input" placeholder="예: 사례회의_공유본" /></div><div class="side-list"><div><span>처리 위치</span><b>이 기기</b></div><div><span>원본 파일</span><b>변경하지 않음</b></div><div><span>지원 범위</span><b>텍스트 계열</b></div></div><div class="tool-actions"><button id="convertButton" class="primary-button" type="button" disabled>변환해 저장 →</button></div><div class="side-tip"><b>HWPX·DOCX·PDF</b><p>기관 양식과 PDF는 각각 한글 양식 확인, PDF 도구에서 원본 구조를 보존해 처리하세요.</p></div></aside></div>`;
+}
+
+function renderInstitutionForms(tool) {
+  let institution = '';
+  try { institution = JSON.parse(localStorage.getItem(INSTITUTION_PROFILE_KEY) || '{}').organization || ''; } catch { /* ignore malformed profile */ }
+  return `${toolHeader(tool, '기관 양식함', 'HWP·HWPX·PDF 파일을 올리면 입력 항목을 찾아 기관별 양식함에 등록합니다.')}<div class="form-library-layout"><section class="tool-panel"><div class="panel-heading"><div><h2>양식 등록</h2><p>파일은 로컬 서버의 암호화 저장소에 보관됩니다.</p></div></div><div class="form-upload-row"><label class="file-button"><input id="formUpload" type="file" accept=".hwp,.hwpx,.pdf,application/pdf,application/haansofthwp" />양식 파일 선택</label><span id="formUploadName" class="muted-text">선택한 파일 없음</span></div><div class="control-group"><label for="formInstitution">기관</label><input id="formInstitution" class="wide-input" maxlength="120" value="${escapeHtml(institution)}" placeholder="예: 다위종합사회복지관" /></div><button id="formAnalyze" class="primary-button" type="button" disabled>양식 분석</button><div id="formAnalysis" class="form-analysis" hidden></div><div id="formLibraryNotice" class="notice" hidden></div></section><section class="tool-panel"><div class="panel-heading"><div><h2>등록한 양식</h2><p>기관 이름과 파일 형식으로 확인합니다.</p></div><button id="formRefresh" class="secondary-button" type="button">새로고침</button></div><div id="formLibraryList" class="form-library-list"><p class="muted-text">불러오는 중…</p></div><div id="formFillPanel" class="form-fill-panel" hidden></div></section></div><aside class="form-library-limit"><b>자동 분석 범위</b><span>PDF 입력 필드와 텍스트 PDF의 ‘항목: ______’ 형태</span><span>HWP·HWPX 표식과 텍스트 추출이 가능한 밑줄 항목</span><span>스캔 PDF의 OCR, 복잡한 표·체크박스는 자동 분석하지 않습니다.</span></aside>`;
 }
 
 function renderImageWorkspace(tool) {
@@ -312,6 +320,7 @@ function bindWorkspace(toolId) {
   if (toolId === 'case-record') bindCaseRecord();
   if (toolId === 'genogram' || toolId === 'ecomap') bindDiagram(toolId);
   if (toolId === 'template-studio') bindTemplateStudio();
+  if (toolId === 'institution-forms') bindInstitutionForms();
   if (toolId === 'ai-setup') bindAiSetup();
 }
 
@@ -767,6 +776,117 @@ function bindTemplateStudio() {
   loadTemplate();
   consumeHandoff();
 }
+
+function bindInstitutionForms() {
+  let file = null;
+  let analysis = null;
+  let templates = [];
+  let selected = null;
+  const notice = (message, error = false) => showNotice('#formLibraryNotice', message, error);
+  const request = async (url, options) => {
+    const response = await fetch(url, options);
+    const payload = response.headers.get('content-type')?.includes('application/json') ? await response.json() : null;
+    if (!response.ok) throw new Error(payload?.message || payload?.error || `요청 실패 (${response.status})`);
+    return { response, payload };
+  };
+  const loadTemplates = async () => {
+    const { payload } = await request('./api/document-templates');
+    templates = payload.uploadedTemplates || [];
+    const list = $('#formLibraryList');
+    if (!templates.length) { list.innerHTML = '<p class="muted-text">아직 등록한 양식이 없습니다.</p>'; return; }
+    const groups = new Map();
+    for (const item of templates) {
+      const key = item.institution || '기관 미지정';
+      groups.set(key, [...(groups.get(key) || []), item]);
+    }
+    list.innerHTML = [...groups].map(([name, items]) => `<section class="form-library-group"><h3>${escapeHtml(name)}</h3>${items.map((item) => `<button class="form-library-item ${selected?.id === item.id ? 'active' : ''}" data-form-id="${escapeHtml(item.id)}" type="button"><span><b>${escapeHtml(item.fileName)}</b><small>${escapeHtml(item.format.toUpperCase())} · 항목 ${item.fields.length}개</small></span><span aria-hidden="true">→</span></button>`).join('')}</section>`).join('');
+  };
+  const defaultFieldValue = (field, template) => {
+    let profile = {};
+    try { profile = JSON.parse(localStorage.getItem(INSTITUTION_PROFILE_KEY) || '{}'); } catch { /* ignore malformed profile */ }
+    const label = String(field.label || '').replace(/[\s·_()-]/g, '').toLowerCase();
+    if (/^(기관명|기관|소속기관|시설명|organization|institution)$/.test(label)) return template.institution || profile.organization || '';
+    if (/^(작성자|작성인|담당자|담당직원|상담원|기록자|manager|author)$/.test(label)) return profile.manager || '';
+    if (/^(작성일|작성일자|작성날짜|등록일|처리일|date)$/.test(label)) return new Date().toLocaleDateString('sv-SE');
+    return '';
+  };
+  const showSelected = async (id) => {
+    const item = templates.find((entry) => entry.id === id);
+    if (!item) return;
+    const { payload } = await request(`./api/document-templates/${encodeURIComponent(id)}`);
+    selected = payload.template;
+    const panel = $('#formFillPanel');
+    panel.hidden = false;
+    const warnings = selected.warnings?.length ? `<ul class="form-warnings">${selected.warnings.map((warning) => `<li>${escapeHtml(warning)}</li>`).join('')}</ul>` : '';
+    panel.innerHTML = `<div class="form-fill-heading"><div><h3>${escapeHtml(selected.fileName)}</h3><p>${escapeHtml(selected.institution || '기관 미지정')} · ${selected.fields.length}개 항목 · ${selected.format.toUpperCase()}</p></div><button class="icon-text-button" id="formDelete" type="button">양식 삭제</button></div><p class="form-default-note">기관명·담당자·작성일은 저장된 기본정보와 양식 기관을 기준으로 미리 채웁니다. 작성 전에 확인하세요.</p>${warnings}<div class="form-fill-fields">${selected.fields.map((field) => `<label class="form-fill-field"><span>${escapeHtml(field.label)}${field.confidence === 'inferred' ? '<small>자동 추정</small>' : '<small>문서에서 확인</small>'}</span><textarea rows="2" data-form-field="${escapeHtml(field.key)}" placeholder="내용을 입력하세요">${escapeHtml(defaultFieldValue(field, selected))}</textarea></label>`).join('') || '<p class="muted-text">자동으로 찾은 항목이 없습니다. 원본을 확인한 뒤 등록 여부를 판단하세요.</p>'}</div><button id="formRender" class="primary-button" type="button" ${selected.fields.length ? '' : 'disabled'}>작성본 다운로드 →</button><p class="form-render-note">PDF에 입력한 글자는 이미지로 겹쳐져 선택·검색할 수 없습니다. 작성본을 열어 위치와 내용을 확인하세요.</p><div id="formFillNotice" class="notice" hidden></div>`;
+    await loadTemplates();
+  };
+  const canvasImage = (value, definition) => new Promise((resolve, reject) => {
+    const width = Math.max(36, Math.ceil(Number(definition.width || 120)));
+    const height = Math.max(14, Math.ceil(Number(definition.height || definition.fontSize * 1.6 || 18)));
+    const scale = 2;
+    const canvas = document.createElement('canvas'); canvas.width = width * scale; canvas.height = height * scale;
+    const context = canvas.getContext('2d');
+    if (!context) return reject(new Error('PDF 입력 이미지를 만들지 못했습니다.'));
+    context.fillStyle = '#fff'; context.fillRect(0, 0, canvas.width, canvas.height);
+    const fontSize = Math.max(8, Math.min(height * .76, Number(definition.fontSize || 11)));
+    context.fillStyle = '#111'; context.textBaseline = 'middle'; context.font = `${fontSize * scale}px "Malgun Gothic", "Apple SD Gothic Neo", sans-serif`;
+    let fitted = fontSize * scale;
+    while (context.measureText(value).width > canvas.width - 4 && fitted > 8) { fitted -= 1; context.font = `${fitted}px "Malgun Gothic", "Apple SD Gothic Neo", sans-serif`; }
+    context.fillText(value, 2, canvas.height / 2, canvas.width - 4);
+    try { resolve(canvas.toDataURL('image/png').split(',')[1]); } catch (error) { reject(error); }
+  });
+  $('#formUpload').addEventListener('change', () => {
+    file = $('#formUpload').files?.[0] || null; analysis = null;
+    $('#formUploadName').textContent = file ? `${file.name} · ${formatBytes(file.size)}` : '선택한 파일 없음';
+    $('#formAnalyze').disabled = !file; $('#formAnalysis').hidden = true;
+  });
+  $('#formAnalyze').addEventListener('click', async () => {
+    if (!file) return;
+    const button = $('#formAnalyze'); button.disabled = true; button.textContent = '분석 중…';
+    try {
+      const { payload } = await request('./api/document-templates/analyze', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ fileName: file.name, dataBase64: await readFileBase64(file) }) });
+      analysis = payload.analysis;
+      const panel = $('#formAnalysis'); panel.hidden = false;
+      panel.innerHTML = `<div class="form-analysis-head"><div><h3>분석 결과 · ${escapeHtml(analysis.format.toUpperCase())}</h3><p>${analysis.pages || 1}쪽에서 입력 항목 ${analysis.fieldCount}개를 찾았습니다.</p></div><span class="form-analysis-status">${analysis.ready ? '등록 가능' : '항목 확인 필요'}</span></div>${analysis.warnings?.length ? `<ul class="form-warnings">${analysis.warnings.map((warning) => `<li>${escapeHtml(warning)}</li>`).join('')}</ul>` : ''}<ol class="form-detected-fields">${analysis.fields.map((field) => `<li><span>${escapeHtml(field.label)}</span><small>${field.confidence === 'inferred' ? '문서 모양으로 추정' : '문서에서 확인'} · ${escapeHtml(field.type)}</small></li>`).join('') || '<li>자동으로 찾은 입력 항목이 없습니다. 파일은 등록할 수 있지만 직접 확인이 필요합니다.</li>'}</ol><button id="formSave" class="primary-button" type="button">기관 양식함에 등록</button>`;
+      notice('파일 내용 분석은 이 기기의 로컬 서버에서 처리했습니다. 입력 위치를 확인한 뒤 등록하세요.');
+    } catch (error) { notice(error.message || '양식을 분석하지 못했습니다.', true); }
+    finally { button.disabled = !file; button.textContent = '다시 분석'; }
+  });
+  $('#formAnalysis').addEventListener('click', async (event) => {
+    if (event.target.id !== 'formSave' || !file || !analysis) return;
+    const button = event.target; button.disabled = true; button.textContent = '저장 중…';
+    try {
+      const { payload } = await request('./api/document-templates', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ fileName: file.name, dataBase64: await readFileBase64(file), institution: $('#formInstitution').value.trim() }) });
+      notice(`${payload.template.fileName} 양식을 등록했습니다.`);
+      await loadTemplates(); await showSelected(payload.template.id);
+    } catch (error) { notice(error.message || '양식을 등록하지 못했습니다.', true); button.disabled = false; button.textContent = '기관 양식함에 등록'; }
+  });
+  $('#formLibraryList').addEventListener('click', async (event) => {
+    const button = event.target.closest('[data-form-id]'); if (!button) return;
+    try { await showSelected(button.dataset.formId); } catch (error) { notice(error.message || '양식을 불러오지 못했습니다.', true); }
+  });
+  $('#formRefresh').addEventListener('click', () => loadTemplates().catch((error) => notice(error.message, true)));
+  $('#formFillPanel').addEventListener('click', async (event) => {
+    if (event.target.id === 'formDelete' && selected) {
+      try { await request(`./api/document-templates/${encodeURIComponent(selected.id)}`, { method: 'DELETE' }); selected = null; $('#formFillPanel').hidden = true; await loadTemplates(); notice('양식을 삭제했습니다.'); } catch (error) { notice(error.message, true); }
+      return;
+    }
+    if (event.target.id !== 'formRender' || !selected) return;
+    const button = event.target; button.disabled = true; button.textContent = '작성본 만드는 중…';
+    try {
+      const fields = Object.fromEntries($$('[data-form-field]', $('#formFillPanel')).map((input) => [input.dataset.formField, input.value]));
+      const textImages = {};
+      if (selected.format === 'pdf') for (const definition of selected.fields) if (fields[definition.key]?.trim() && ['pdf-widget', 'pdf-static'].includes(definition.type) && Number.isFinite(definition.pageIndex)) textImages[definition.key] = await canvasImage(fields[definition.key], definition);
+      const { response } = await request(`./api/document-templates/${encodeURIComponent(selected.id)}/render`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ fields, textImages }) });
+      const blob = await response.blob(); downloadBlob(blob, `${selected.fileName.replace(/\.[^.]+$/, '')}_작성본.${selected.format}`);
+      showNotice('#formFillNotice', '작성본을 저장했습니다. 원본과 대조해 항목 위치와 내용을 확인하세요.');
+    } catch (error) { showNotice('#formFillNotice', error.message || '작성본을 만들지 못했습니다.', true); }
+    finally { button.disabled = false; button.textContent = '작성본 다운로드 →'; }
+  });
+  loadTemplates().catch((error) => { $('#formLibraryList').innerHTML = `<p class="notice error">${escapeHtml(error.message || '양식 목록을 불러오지 못했습니다.')}</p>`; });
+}
+
 function bindAttendance() {
   const storageKey = 'dawith-attendance-v1';
   const statuses = ['미체크', '이용', '대기', '종결', '결석'];

@@ -87,7 +87,7 @@ export async function recordFormStarterDocx(template) {
   const children = [
     new Paragraph({ alignment: AlignmentType.CENTER, spacing: { after: 240 }, children: [new TextRun({ text: template.name, bold: true, size: 34, font: FONT })] }),
     new Table({ width: { size: 100, type: WidthType.PERCENTAGE }, rows }),
-    new Paragraph({ spacing: { before: 240 }, children: [new TextRun({ text: '{{ }} 안의 표식은 지우지 말고, 표와 글꼴은 기관 양식에 맞게 고쳐 쓰세요.', size: 18, font: FONT, color: '728078' })] }),
+    new Paragraph({ spacing: { before: 240 }, children: [new TextRun({ text: '표의 값 입력 표시는 지우지 말고, 기관 양식에 맞게 표와 글꼴을 고쳐 쓰세요.', size: 18, font: FONT, color: '728078' })] }),
   ];
   const output = new Document({ creator: 'Dawith Welfare Office', title: template.name, styles: { default: { document: { run: { font: FONT, size: 22 } } } }, sections: [{ properties: {}, children }] });
   return Packer.toBuffer(output);

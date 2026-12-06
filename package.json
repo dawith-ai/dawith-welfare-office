@@ -13,6 +13,7 @@
     "test": "node --test",
     "check": "node --check server.mjs && node --check src/processing.mjs && node --check src/storage.mjs && node --check src/capabilities.mjs && node --check src/documents.mjs && node --check src/document-export.mjs && node --check src/template-engine.mjs && node --check src/transcription.mjs && node --check src/record-summary.mjs && node --check src/record-templates.mjs && node --check public/app.js && node --check public/toolbox.js && node --check desktop/main.mjs",
     "test:e2e": "playwright test",
+    "test:forms-site": "node tests/forms-site-smoke.mjs",
     "legal:build": "node scripts/build-legal-pages.mjs",
     "rea:audit": "node scripts/rea-audit.mjs",
     "desktop": "electron desktop/main.mjs",
@@ -29,7 +30,8 @@
   "dependencies": {
     "docx": "^9.15.2",
     "electron-updater": "^6.8.11",
-    "jszip": "^3.10.2"
+    "jszip": "^3.10.2",
+    "pdfjs-dist": "^5.4.624"
   },
   "devDependencies": {
     "@playwright/test": "^1.55.0",

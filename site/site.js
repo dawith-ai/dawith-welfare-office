@@ -4,7 +4,7 @@ const manifestUrl = './release.json';
 const $ = (selector, root = document) => root.querySelector(selector);
 const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
 const formatSize = (bytes) => `${Math.round(bytes / 1024 / 1024)}MB`;
-const escapeHtml = (value) => String(value).replace(/[&<>"']/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]);
+const escapeHtml = window.escapeHtml;
 
 function detectOs() {
   const platform = (navigator.userAgentData?.platform || navigator.platform || '').toLowerCase();
@@ -27,7 +27,7 @@ function showOsNotice() {
   const os = detectOs();
   // Highlight the visitor's own OS among the hero download buttons.
   if (os === 'mac') {
-    $('.hero-actions [data-os]').forEach((button) => {
+    $$('.hero-actions [data-os]').forEach((button) => {
       button.classList.toggle('btn-accent', button.dataset.os === 'mac');
       button.classList.toggle('btn-ghost', button.dataset.os !== 'mac');
     });
@@ -41,24 +41,20 @@ function showOsNotice() {
 // scripts/release.mjs writes release.json when it publishes a GitHub release,
 // so version, file name and download links always match the release.
 async function loadRelease() {
-  try {
-    const response = await fetch(manifestUrl, { cache: 'no-cache' });
-    if (!response.ok) return;
-    const manifest = await response.json();
-    for (const key of ['setup', 'portable', 'mac']) {
-      const asset = manifest[key];
-      if (!asset) continue;
-      $$(`[data-asset="${key}"]`).forEach((link) => { link.href = asset.url; });
-      $$(`[data-file="${key}"]`).forEach((cell) => { cell.textContent = `${asset.file} (${formatSize(asset.size)})`; });
-    }
-    if (manifest.setup && $('#heroSize')) $('#heroSize').textContent = formatSize(manifest.setup.size);
-    if ($('[data-label="setup"]')) $('[data-label="setup"]').textContent = `Windows용 ${manifest.version} 내려받기`;
-    if ($('[data-label="mac"]') && manifest.mac) $('[data-label="mac"]').textContent = `Mac용 ${manifest.mac.version || manifest.version} 내려받기`;
-    if ($('#heroVersion')) $('#heroVersion').textContent = manifest.version;
-    if ($('#releaseTag')) $('#releaseTag').textContent = `새 버전 ${manifest.version}`;
-  } catch {
-    // The static links already point at the latest GitHub release page.
+  const response = await fetch(manifestUrl, { cache: 'no-cache' });
+  if (!response.ok) return;
+  const manifest = await response.json();
+  for (const key of ['setup', 'portable', 'mac']) {
+    const asset = manifest[key];
+    if (!asset) continue;
+    $$(`[data-asset="${key}"]`).forEach((link) => { link.href = asset.url; });
+    $$(`[data-file="${key}"]`).forEach((cell) => { cell.textContent = `${asset.file} (${formatSize(asset.size)})`; });
   }
+  if (manifest.setup && $('#heroSize')) $('#heroSize').textContent = formatSize(manifest.setup.size);
+  if ($('[data-label="setup"]')) $('[data-label="setup"]').textContent = `Windows용 ${manifest.version} 내려받기`;
+  if ($('[data-label="mac"]') && manifest.mac) $('[data-label="mac"]').textContent = `Mac용 ${manifest.mac.version || manifest.version} 내려받기`;
+  if ($('#heroVersion')) $('#heroVersion').textContent = manifest.version;
+  if ($('#releaseTag')) $('#releaseTag').textContent = `새 버전 ${manifest.version}`;
 }
 
 function setupTabs() {
@@ -180,7 +176,7 @@ function setupReveal() {
 }
 
 showOsNotice();
-loadRelease();
+loadRelease().catch((error) => console.warn('Release manifest unavailable; using the static GitHub links.', error));
 setupReveal();
 setupTabs();
 setupNav();

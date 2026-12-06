@@ -11,7 +11,7 @@ import { getCapabilities, whisperConfiguration } from './src/capabilities.mjs';
 import { buildDocumentDraft, documentTemplates } from './src/documents.mjs';
 import { documentToDocx, documentToHtml, documentToMarkdown, recordFormStarterDocx, summaryToDocx } from './src/document-export.mjs';
 import { MAX_SUMMARY_INPUT, SUMMARY_KINDS, buildRuleSummary, buildSummaryPrompt, normalizeSummary, parseSummaryReply, summaryToLegacyDraft } from './src/record-summary.mjs';
-import { analyzeTemplate, isUploadedTemplateId, renderTemplate, uploadedTemplateId } from './src/template-engine.mjs';
+import { analyzeImportedTemplate, analyzeTemplate, isUploadedTemplateId, renderImportedTemplate, renderTemplate, uploadedTemplateId } from './src/template-engine.mjs';
 import { buildTemplatePrompt, buildTemplateRuleSummary, extractRecordMeta, formFieldValues, matchPlaceholder, normalizeTemplate, normalizeTemplateSummary, parseTemplateReply } from './src/record-templates.mjs';
 import { transcribeAudio } from './src/transcription.mjs';
 import { authPolicy, can, createSession, hashPassword, publicUser, roles, validatePassword, validateUsername, verifyPassword } from './src/auth.mjs';
@@ -366,22 +366,29 @@ export function createServer({ dataDir = defaultDataDir, ollamaTimeoutMs = defau
       if (url.pathname === '/api/audit' && request.method === 'GET') return json(response, 200, { events: store.listAuditEvents({ limit: url.searchParams.get('limit') || 100 }) });
       if (url.pathname === '/api/records' && request.method === 'GET') return json(response, 200, { records: store.listRecords({ query: url.searchParams.get('q') || '', kind: url.searchParams.get('kind') || '' }) });
       if (url.pathname === '/api/document-templates' && request.method === 'GET') return json(response, 200, { templates: documentTemplates, uploadedTemplates: store.listDocumentTemplates() });
+      if (url.pathname === '/api/document-templates/analyze' && request.method === 'POST') {
+        const input = safeJson(await body(request, 40 * 1024 * 1024));
+        const data = Buffer.from(String(input.dataBase64 || ''), 'base64');
+        const analysis = await analyzeImportedTemplate({ fileName: input.fileName, data });
+        return json(response, 200, { analysis: { ...analysis, outputData: undefined } });
+      }
       if (url.pathname === '/api/document-templates' && request.method === 'POST') {
         const input = safeJson(await body(request, 40 * 1024 * 1024));
         const data = Buffer.from(String(input.dataBase64 || ''), 'base64');
-        const analysis = await analyzeTemplate({ fileName: input.fileName, data });
+        const analysis = await analyzeImportedTemplate({ fileName: input.fileName, data });
         const templateId = uploadedTemplateId(`template_${crypto.randomUUID()}`);
-        const saved = store.saveDocumentTemplate({ templateId, fileName: analysis.fileName, format: analysis.format, data, fields: analysis.fields, ready: analysis.ready, warnings: analysis.warnings });
-        return json(response, 201, { template: { ...saved, data: undefined }, analysis });
+        const saved = store.saveDocumentTemplate({ templateId, fileName: analysis.fileName, format: analysis.format, data: analysis.outputData, fields: analysis.fields, ready: analysis.ready, warnings: analysis.warnings, institution: input.institution });
+        return json(response, 201, { template: { ...saved, data: undefined }, analysis: { ...analysis, outputData: undefined } });
       }
       const templateRenderMatch = url.pathname.match(/^\/api\/document-templates\/([^/]+)\/render$/);
       if (templateRenderMatch && request.method === 'POST') {
         const template = store.getDocumentTemplate(routeParam(templateRenderMatch[1]));
         if (!template) return json(response, 404, { error: 'document_template_not_found' });
         const input = safeJson(await body(request, 40 * 1024 * 1024));
-        const output = await renderTemplate({ fileName: template.fileName, data: template.data, fields: input.fields || {} });
-        const extension = template.format === 'hwpx' ? 'hwpx' : 'docx';
-        response.writeHead(200, { 'Content-Type': template.format === 'hwpx' ? 'application/zip' : 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'Content-Disposition': `attachment; filename="dawith-filled-template-${template.id}.${extension}"` });
+        const output = await renderImportedTemplate({ fileName: template.fileName, data: template.data, fields: input.fields || {}, definitions: template.fields, textImages: input.textImages || {} });
+        const extension = template.format;
+        const contentType = template.format === 'pdf' ? 'application/pdf' : template.format === 'hwpx' ? 'application/zip' : 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+        response.writeHead(200, { 'Content-Type': contentType, 'Content-Disposition': `attachment; filename="dawith-filled-template-${template.id}.${extension}"` });
         return response.end(output);
       }
       const templateMatch = url.pathname.match(/^\/api\/document-templates\/([^/]+)$/);
@@ -389,6 +396,7 @@ export function createServer({ dataDir = defaultDataDir, ollamaTimeoutMs = defau
         const template = store.getDocumentTemplate(routeParam(templateMatch[1]));
         return template ? json(response, 200, { template: { ...template, data: undefined } }) : json(response, 404, { error: 'document_template_not_found' });
       }
+      if (templateMatch && request.method === 'DELETE') return store.deleteDocumentTemplate(routeParam(templateMatch[1])) ? json(response, 200, { deleted: true }) : json(response, 404, { error: 'document_template_not_found' });
       if (url.pathname === '/api/documents/preview' && request.method === 'POST') {
         const input = safeJson(await body(request));
         if (!documentTemplates.some((template) => template.id === input.templateId)) return json(response, 400, { error: 'document_template_invalid' });
@@ -577,7 +585,7 @@ export function createServer({ dataDir = defaultDataDir, ollamaTimeoutMs = defau
       if (fs.existsSync(filePath) && fs.statSync(filePath).isFile()) return sendFile(response, filePath);
       return response.writeHead(404).end('Not found');
     } catch (error) {
-      const status = error.message === 'payload_too_large' ? 413 : error.message === 'whisper_model_not_configured' ? 409 : ['case_label_required', 'case_not_found', 'document_payload_invalid', 'document_template_invalid', 'template_size_invalid', 'template_format_unsupported', 'audio_size_invalid', 'audio_format_unsupported', 'username_invalid', 'password_policy', 'authentication_not_required', 'consent_invalid'].includes(error.message) ? 400 : 500;
+      const status = error.message === 'payload_too_large' ? 413 : error.message === 'whisper_model_not_configured' ? 409 : ['case_label_required', 'case_not_found', 'document_payload_invalid', 'document_template_invalid', 'template_invalid', 'template_size_invalid', 'template_format_unsupported', 'audio_size_invalid', 'audio_format_unsupported', 'username_invalid', 'password_policy', 'authentication_not_required', 'consent_invalid'].includes(error.message) ? 400 : 500;
       return json(response, status, { error: error.message || 'internal_error' });
     }
   });

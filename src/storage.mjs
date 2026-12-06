@@ -258,7 +258,7 @@ export function openStore(dataDir, { encryptionKey } = {}) {
       return db.prepare('SELECT id, file_name AS fileName, format, fields_json AS fieldsJson, created_at AS createdAt, updated_at AS updatedAt FROM document_templates ORDER BY updated_at DESC').all().map((row) => ({
         ...(() => {
           const parsed = JSON.parse(cipher.open(row.fieldsJson));
-          return { fields: Array.isArray(parsed) ? parsed : parsed.fields || [], ready: Array.isArray(parsed) ? true : parsed.ready !== false, warnings: Array.isArray(parsed) ? [] : parsed.warnings || [] };
+          return { fields: Array.isArray(parsed) ? parsed : parsed.fields || [], ready: Array.isArray(parsed) ? true : parsed.ready !== false, warnings: Array.isArray(parsed) ? [] : parsed.warnings || [], institution: Array.isArray(parsed) ? '' : parsed.institution || '' };
         })(),
         id: row.id,
         fileName: cipher.open(row.fileName),
@@ -267,10 +267,10 @@ export function openStore(dataDir, { encryptionKey } = {}) {
         updatedAt: row.updatedAt,
       }));
     },
-    saveDocumentTemplate({ templateId, fileName, format, data, fields, ready = true, warnings = [] }) {
+    saveDocumentTemplate({ templateId, fileName, format, data, fields, ready = true, warnings = [], institution = '' }) {
       const timestamp = now();
       const encoded = Buffer.from(data).toString('base64');
-      db.prepare('INSERT INTO document_templates (id, file_name, format, file_data, fields_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET file_name = excluded.file_name, format = excluded.format, file_data = excluded.file_data, fields_json = excluded.fields_json, updated_at = excluded.updated_at').run(String(templateId), cipher.seal(String(fileName)), String(format), cipher.seal(encoded), cipher.seal(JSON.stringify({ fields: fields || [], ready, warnings })), timestamp, timestamp);
+      db.prepare('INSERT INTO document_templates (id, file_name, format, file_data, fields_json, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET file_name = excluded.file_name, format = excluded.format, file_data = excluded.file_data, fields_json = excluded.fields_json, updated_at = excluded.updated_at').run(String(templateId), cipher.seal(String(fileName)), String(format), cipher.seal(encoded), cipher.seal(JSON.stringify({ fields: fields || [], ready, warnings, institution: String(institution || '').trim().slice(0, 120) })), timestamp, timestamp);
       audit('template_saved', 'document_template', String(templateId), { fileName: String(fileName).slice(0, 240), format: String(format) });
       return this.getDocumentTemplate(templateId);
     },
@@ -278,7 +278,12 @@ export function openStore(dataDir, { encryptionKey } = {}) {
       const row = db.prepare('SELECT id, file_name AS fileName, format, file_data AS fileData, fields_json AS fieldsJson, created_at AS createdAt, updated_at AS updatedAt FROM document_templates WHERE id = ?').get(templateId);
       if (!row) return null;
       const parsed = JSON.parse(cipher.open(row.fieldsJson));
-      return { id: row.id, fileName: cipher.open(row.fileName), format: row.format, data: Buffer.from(cipher.open(row.fileData), 'base64'), fields: Array.isArray(parsed) ? parsed : parsed.fields || [], ready: Array.isArray(parsed) ? true : parsed.ready !== false, warnings: Array.isArray(parsed) ? [] : parsed.warnings || [], createdAt: row.createdAt, updatedAt: row.updatedAt };
+      return { id: row.id, fileName: cipher.open(row.fileName), format: row.format, data: Buffer.from(cipher.open(row.fileData), 'base64'), fields: Array.isArray(parsed) ? parsed : parsed.fields || [], ready: Array.isArray(parsed) ? true : parsed.ready !== false, warnings: Array.isArray(parsed) ? [] : parsed.warnings || [], institution: Array.isArray(parsed) ? '' : parsed.institution || '', createdAt: row.createdAt, updatedAt: row.updatedAt };
+    },
+    deleteDocumentTemplate(templateId) {
+      const result = db.prepare('DELETE FROM document_templates WHERE id = ?').run(String(templateId));
+      if (result.changes) audit('template_deleted', 'document_template', String(templateId), {});
+      return Boolean(result.changes);
     },
     close() {
       db.close();

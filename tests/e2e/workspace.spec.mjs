@@ -23,16 +23,136 @@ async function hwpxBuffer() {
   return bytes;
 }
 
+async function hwpxBlankFormBuffer() {
+  const module = await import('../../public/vendor/rhwp/rhwp.js');
+  rhwpReady ||= module.default({ module_or_path: await readFile(new URL('../../public/vendor/rhwp/rhwp_bg.wasm', import.meta.url)) });
+  await rhwpReady;
+  const document = module.HwpDocument.createEmpty();
+  document.createBlankDocument();
+  document.insertText(0, 0, 0, '기관명: ________\n담당자: ________\n이름: ________');
+  const bytes = Buffer.from(document.exportHwpx());
+  document.free();
+  return bytes;
+}
+
+async function hwpBlankFormBuffer() {
+  const module = await import('../../public/vendor/rhwp/rhwp.js');
+  rhwpReady ||= module.default({ module_or_path: await readFile(new URL('../../public/vendor/rhwp/rhwp_bg.wasm', import.meta.url)) });
+  await rhwpReady;
+  const document = module.HwpDocument.createEmpty();
+  document.createBlankDocument();
+  document.insertText(0, 0, 0, '이름: ________');
+  const bytes = Buffer.from(document.exportHwp());
+  document.free();
+  return bytes;
+}
+
+async function pdfFormBuffer() {
+  const document = await PDFDocument.create();
+  const page = document.addPage([300, 220]);
+  page.drawText('Applicant: ________', { x: 24, y: 180 });
+  const name = document.getForm().createTextField('person_name');
+  name.addToPage(page, { x: 24, y: 130, width: 150, height: 24 });
+  const consent = document.getForm().createCheckBox('consent');
+  consent.addToPage(page, { x: 24, y: 90, width: 16, height: 16 });
+  return Buffer.from(await document.save());
+}
+
 test('홈에서 비AI 로컬 도구를 검색하고 분류할 수 있다', async ({ page }) => {
   await page.goto('/');
   await expect(page).toHaveTitle(/Dawith 복지 업무 도구함/);
-  await expect(page.locator('.tool-card')).toHaveCount(19);
+  await expect(page.locator('.tool-card')).toHaveCount(20);
   await page.locator('#toolSearch').fill('만나이');
   await expect(page.locator('.tool-card')).toHaveCount(1);
   await expect(page.locator('.tool-card')).toContainText('만나이 계산기');
   await page.locator('#privacyButton').click();
   await expect(page.locator('#privacyDialog')).toBeVisible();
   await page.locator('#closePrivacy').click();
+});
+
+test('HWPX 데모 양식을 기관별 양식함에 등록하고 다시 불러와 작성한다', async ({ page }) => {
+  await page.goto('/');
+  await page.evaluate(() => localStorage.setItem('dawith-institution-profile-v1', JSON.stringify({ organization: '다위복지관', manager: '김담당' })));
+  await page.locator('.tool-card[data-tool="institution-forms"]').click();
+  await page.locator('#formInstitution').fill('다위복지관');
+  await page.locator('#formUpload').setInputFiles({ name: '상담신청서.hwpx', mimeType: 'application/haansofthwp', buffer: await hwpxBlankFormBuffer() });
+  await page.locator('#formAnalyze').click();
+  await expect(page.locator('#formAnalysis')).toContainText('이름');
+  await expect(page.locator('#formAnalysis')).toContainText('문서 모양으로 추정');
+  await page.locator('#formSave').click();
+  await expect(page.locator('.form-library-group')).toContainText('다위복지관');
+  await expect(page.locator('#formFillPanel')).toBeVisible();
+  await expect(page.locator('[data-form-field="hwp_1"]')).toHaveValue('다위복지관');
+  await expect(page.locator('[data-form-field="hwp_2"]')).toHaveValue('김담당');
+  await page.locator('[data-form-field="hwp_3"]').fill('홍길동');
+  const downloadPromise = page.waitForEvent('download');
+  await page.locator('#formRender').click();
+  const download = await downloadPromise;
+  expect(download.suggestedFilename()).toBe('상담신청서_작성본.hwpx');
+  const module = await import('../../public/vendor/rhwp/rhwp.js');
+  rhwpReady ||= module.default({ module_or_path: await readFile(new URL('../../public/vendor/rhwp/rhwp_bg.wasm', import.meta.url)) });
+  await rhwpReady;
+  const document = new module.HwpDocument(new Uint8Array(await readFile(await download.path())));
+  expect(document.getTextFileUnicode()).toContain('홍길동');
+  expect(document.getTextFileUnicode()).toContain('다위복지관');
+  document.free();
+});
+
+test('HWP 데모 양식은 HWPX로 변환해 등록하고 작성한다', async ({ page }) => {
+  await page.goto('/');
+  await page.locator('.tool-card[data-tool="institution-forms"]').click();
+  await page.locator('#formInstitution').fill('한글 데모 기관');
+  await page.locator('#formUpload').setInputFiles({ name: '신청서.hwp', mimeType: 'application/haansofthwp', buffer: await hwpBlankFormBuffer() });
+  await page.locator('#formAnalyze').click();
+  await expect(page.locator('#formAnalysis')).toContainText('HWPX');
+  await page.locator('#formSave').click();
+  await expect(page.locator('#formFillPanel')).toContainText('신청서.hwpx');
+  await page.locator('[data-form-field^="hwp_"]').fill('홍길동');
+  const downloadPromise = page.waitForEvent('download');
+  await page.locator('#formRender').click();
+  const download = await downloadPromise;
+  expect(download.suggestedFilename()).toBe('신청서_작성본.hwpx');
+  const module = await import('../../public/vendor/rhwp/rhwp.js');
+  const result = new module.HwpDocument(new Uint8Array(await readFile(await download.path())));
+  expect(result.getTextFileUnicode()).toContain('홍길동');
+  result.free();
+});
+
+test('기관 양식함은 모바일 폭에서도 가로로 넘치지 않는다', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto('/?tool=institution-forms');
+  await expect(page.locator('.form-library-layout')).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
+});
+
+test('PDF 데모 양식에서 입력 필드와 밑줄을 찾아 기관 양식함에 등록하고 작성 PDF를 만든다', async ({ page }) => {
+  await page.goto('/');
+  await page.locator('.tool-card[data-tool="institution-forms"]').click();
+  await page.locator('#formInstitution').fill('테스트 기관');
+  await page.locator('#formUpload').setInputFiles({ name: '지원서.pdf', mimeType: 'application/pdf', buffer: await pdfFormBuffer() });
+  const analysisResponse = page.waitForResponse((response) => response.url().includes('/api/document-templates/analyze'));
+  await page.locator('#formAnalyze').click();
+  const analysis = await (await analysisResponse).json();
+  const staticField = analysis?.analysis?.fields.find((field) => field.type === 'pdf-static');
+  expect(staticField?.x).toBeGreaterThan(130);
+  expect(staticField?.x).toBeLessThan(142);
+  await expect(page.locator('#formAnalysis')).toContainText('Applicant');
+  await expect(page.locator('#formAnalysis')).toContainText('person_name');
+  await expect(page.locator('#formAnalysis')).toContainText('체크박스');
+  await page.locator('#formSave').click();
+  await expect(page.locator('#formFillPanel')).toContainText('2개 항목');
+  await page.locator('[data-form-field="person_name"]').fill('홍길동');
+  await page.locator('[data-form-field^="pdf_"]').fill('김복지');
+  await expect(page.locator('[data-form-field="consent"]')).toHaveCount(0);
+  const downloadPromise = page.waitForEvent('download');
+  await page.locator('#formRender').click();
+  const download = await downloadPromise;
+  expect(download.suggestedFilename()).toBe('지원서_작성본.pdf');
+  const output = await PDFDocument.load(await readFile(await download.path()));
+  expect(output.getPageCount()).toBe(1);
+  const outputFields = output.getForm().getFields();
+  expect(outputFields.map((field) => field.getName())).toEqual(['person_name', 'consent']);
+  expect(outputFields.find((field) => field.getName() === 'person_name').acroField.getWidgets()[0].hasFlag(2)).toBe(true);
 });
 
 test('왼쪽 분류를 누르면 머리말과 도구 목록이 함께 바뀐다', async ({ page }) => {

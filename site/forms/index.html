@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#f4f3ed" />
+    <meta name="description" content="HWP, HWPX, PDF 복지 기관 양식을 내 브라우저에서 분석하고 기관별로 보관해 작성합니다." />
+    <title>기관 양식함 · Dawith</title>
+    <link rel="icon" href="../favicon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="./styles.css" />
+    <script src="./vendor/jszip.min.js" defer></script>
+    <script src="./vendor/pdf-lib.min.js" defer></script>
+    <script src="../html-utils.js" defer></script>
+    <script type="module" src="./forms.js"></script>
+  </head>
+  <body>
+    <header class="topbar">
+      <a class="brand" href="../workspace/"><span class="brand-mark">ㄷ</span><span>Dawith <small>내 도구함</small></span></a>
+      <a class="back-link" href="../">제품 소개 <span aria-hidden="true">↗</span></a>
+    </header>
+    <main class="workspace">
+      <section class="intro">
+        <h1>기관 양식,<br /><em>필요한 칸만 채우세요.</em></h1>
+        <p>한글이나 PDF 양식을 등록하면 입력 항목을 찾아 기관별로 정리합니다. 한 번 등록한 빈 양식은 다음에도 바로 꺼내 쓸 수 있어요.</p>
+        <div class="privacy-note"><span class="lock-icon" aria-hidden="true">▣</span><span><b>파일과 작성 내용은 이 브라우저 안에 저장됩니다.</b><br />서버로 업로드하지 않습니다. 다른 기기와 자동으로 동기화되지 않아요.</span></div>
+      </section>
+
+      <div class="main-grid">
+        <aside class="library-panel" aria-label="기관 양식 목록">
+          <div class="panel-top"><div><h2>내 양식</h2></div><span id="templateCount" class="count">0</span></div>
+          <label class="search-box"><span aria-hidden="true">⌕</span><input id="searchForms" type="search" placeholder="기관·양식 이름 찾기" aria-label="기관 또는 양식 이름 찾기" /></label>
+          <div id="libraryList" class="library-list"><div class="empty-library"><span class="empty-glyph">□</span><b>아직 등록한 양식이 없어요</b><span>왼쪽 등록 영역에서 양식을 추가해 보세요.</span></div></div>
+          <div class="storage-status"><span class="status-dot"></span><span>이 브라우저에만 저장</span><span class="backup-actions"><button id="importLibrary" type="button" title="백업 ZIP 가져오기">가져오기</button><button id="exportLibrary" type="button" title="양식 백업 ZIP 저장">백업</button></span><input id="backupInput" type="file" accept=".zip,application/zip" hidden /></div>
+        </aside>
+
+        <section class="work-panel" aria-label="양식 등록과 작성">
+          <div class="upload-block">
+            <div class="section-heading"><span class="step">01</span><div><h2>양식 등록</h2><p>HWP · HWPX · PDF, 최대 25MB</p></div></div>
+            <div id="dropZone" class="drop-zone" tabindex="0" role="group" aria-label="양식 파일을 선택하거나 여기로 끌어놓기">
+              <input id="fileInput" type="file" accept=".hwp,.hwpx,.pdf,application/pdf,application/haansofthwp" hidden />
+              <span class="file-icon" aria-hidden="true"><i></i></span>
+              <div><b id="fileTitle">양식 파일을 선택하세요</b><span id="fileDetail">여기로 끌어놓거나 파일 찾아보기</span></div>
+              <button id="chooseFile" class="outline-button" type="button">파일 찾기</button>
+            </div>
+            <div class="register-row"><label for="institutionInput">기관 이름</label><input id="institutionInput" maxlength="120" placeholder="예: 다위종합사회복지관" /><button id="analyzeButton" class="primary-button" type="button" disabled>양식 분석 <span aria-hidden="true">→</span></button></div>
+            <div id="analysisStatus" class="status-message" role="status" hidden></div>
+          </div>
+
+          <section id="analysisPanel" class="analysis-panel" hidden aria-live="polite"></section>
+          <section id="fillPanel" class="fill-panel" hidden></section>
+          <div id="welcomePanel" class="welcome-panel">
+            <span class="welcome-number">A</span>
+            <div><h2>등록하고, 확인하고,<br />작성본을 내려받아요.</h2><p>자동으로 찾은 입력칸을 확인한 뒤 필요한 내용을 채우면 원본 양식에 반영합니다. 스캔 PDF, 복잡한 표, 체크박스는 직접 확인이 필요할 수 있습니다.</p></div>
+            <div class="flow"><span><b>1</b> 파일 추가</span><i>→</i><span><b>2</b> 항목 확인</span><i>→</i><span><b>3</b> 작성본 저장</span></div>
+          </div>
+        </section>
+      </div>
+      <footer><span>양식 파일은 비어 있는 서식만 등록하세요. 작성 내용은 자동 저장되지 않습니다.</span><a href="../privacy.html">개인정보 안내</a></footer>
+    </main>
+    <template id="fieldTemplate"><label class="field-row"><span></span><textarea rows="2"></textarea></label></template>
+  </body>
+</html>

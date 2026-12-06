@@ -31,7 +31,11 @@ jobs:
       - name: Browser regression test
         run: npm run test:e2e
       - name: Build Windows installers
-        run: npm run dist:win
+        run: |
+          # electron-builder downloads NSIS and produces the Electron build
+          # used to seed the lightweight build and its own installer smoke test.
+          npm run dist:win:electron
+          npm run dist:win
       - name: Smoke test packaged Windows app
         shell: pwsh
         run: |
@@ -54,6 +58,9 @@ jobs:
             $health = Invoke-WebRequest -Uri "http://127.0.0.1:$port/api/health" -UseBasicParsing
             if ($health.StatusCode -ne 200) { throw "Packaged app health check returned $($health.StatusCode)" }
             Write-Host "Packaged app health OK on 127.0.0.1:$port"
+            $env:PLAYWRIGHT_BASE_URL = "http://127.0.0.1:$port"
+            npm run test:e2e -- --grep 'HWPX 데모 양식을|HWP 데모 양식은|PDF 데모 양식에서'
+            if ($LASTEXITCODE -ne 0) { throw "Packaged app form regression failed with code $LASTEXITCODE" }
           } finally {
             if (-not $process.HasExited) { Stop-Process -Id $process.Id -Force }
           }
@@ -84,11 +91,51 @@ jobs:
             $health = Invoke-WebRequest -Uri "http://127.0.0.1:$port/api/health" -UseBasicParsing
             if ($health.StatusCode -ne 200) { throw "Installed app health check returned $($health.StatusCode)" }
             Write-Host "Installed app health OK on 127.0.0.1:$port"
+            $env:PLAYWRIGHT_BASE_URL = "http://127.0.0.1:$port"
+            npm run test:e2e -- --grep 'HWPX 데모 양식을|HWP 데모 양식은|PDF 데모 양식에서'
+            if ($LASTEXITCODE -ne 0) { throw "Installed app form regression failed with code $LASTEXITCODE" }
           } finally {
             if (-not $process.HasExited) { Stop-Process -Id $process.Id -Force }
+          }
+      - name: Smoke test lightweight NSIS installation
+        shell: pwsh
+        run: |
+          $installer = Get-ChildItem (Join-Path $pwd 'dist-win') -Filter '*-x64-Setup.exe' | Select-Object -First 1 -ExpandProperty FullName
+          if (-not $installer) { throw 'Lightweight NSIS installer not found' }
+          $installDir = Join-Path $env:RUNNER_TEMP 'dawith-welfare-office-lite-installed'
+          $install = Start-Process -FilePath $installer -ArgumentList @('/S', "/D=$installDir") -Wait -PassThru
+          if ($install.ExitCode -ne 0) { throw "Lightweight NSIS installer failed with code $($install.ExitCode)" }
+          $installedApp = Join-Path $installDir 'Dawith Welfare Office.exe'
+          if (-not (Test-Path $installedApp)) { throw "Installed lightweight app not found: $installedApp" }
+          $appDataDir = Join-Path $env:RUNNER_TEMP 'dawith-welfare-office-lite-appdata'
+          New-Item -ItemType Directory -Force -Path $appDataDir | Out-Null
+          $previousAppData = $env:APPDATA
+          $env:APPDATA = $appDataDir
+          try {
+            $launch = Start-Process -FilePath $installedApp -PassThru -Wait
+            if ($launch.ExitCode -ne 0) { throw "Lightweight launcher failed with code $($launch.ExitCode)" }
+            $runtimeFile = Join-Path $appDataDir 'Dawith Welfare Office\runtime.json'
+            $deadline = (Get-Date).AddSeconds(15)
+            while (-not (Test-Path $runtimeFile) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 250 }
+            if (-not (Test-Path $runtimeFile)) { throw 'Lightweight app did not create runtime.json' }
+            $runtime = Get-Content $runtimeFile -Raw | ConvertFrom-Json
+            $health = Invoke-WebRequest -Uri "$($runtime.url)/api/health" -UseBasicParsing -TimeoutSec 5
+            if ($health.StatusCode -ne 200) { throw "Lightweight app health check returned $($health.StatusCode)" }
+            Write-Host "Lightweight installed app health OK at $($runtime.url)"
+            $env:PLAYWRIGHT_BASE_URL = $runtime.url
+            npm run test:e2e -- --grep 'HWPX 데모 양식을|HWP 데모 양식은|PDF 데모 양식에서'
+            if ($LASTEXITCODE -ne 0) { throw "Lightweight app form regression failed with code $LASTEXITCODE" }
+          } finally {
+            if ($previousAppData) { $env:APPDATA = $previousAppData } else { Remove-Item Env:APPDATA -ErrorAction SilentlyContinue }
+            $runtimeFile = Join-Path $appDataDir 'Dawith Welfare Office\runtime.json'
+            if (Test-Path $runtimeFile) {
+              try { $runtime = Get-Content $runtimeFile -Raw | ConvertFrom-Json; Stop-Process -Id $runtime.pid -Force -ErrorAction SilentlyContinue } catch { }
+            }
           }
       - name: Upload installers
         uses: actions/upload-artifact@v4
         with:
           name: dawith-welfare-office-windows
-          path: dist/*
+          path: |
+            dist/*
+            dist-win/*
