@@ -48,6 +48,15 @@ fs.writeFileSync(path.join(appDir, 'package.json'), `${JSON.stringify({ name: pk
 // Runtime dependencies only (electron-updater belongs to the Electron build).
 // PDF.js relies on this optional native package to provide DOMMatrix in Node.
 const runtimeDeps = [...Object.keys(pkg.dependencies).filter((name) => name !== 'electron-updater'), '@napi-rs/canvas'];
+// Kordoc's optional OCR, PDF rendering, image conversion, and QR engines are
+// not used by local HWP/HWPX form analysis and add hundreds of megabytes.
+const excludedOptionalRuntimeDeps = new Set([
+  '@huggingface/tokenizers',
+  '@hyzyla/pdfium',
+  'onnxruntime-node',
+  'sharp',
+  'zxing-wasm',
+]);
 // Walk dependencies the way Node resolves them: nearest node_modules first,
 // then each parent up to the project root.
 function resolvePackage(name, fromDir) {
@@ -73,6 +82,7 @@ while (pending.length) {
   const manifest = JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8'));
   for (const dep of Object.keys(manifest.dependencies || {})) pending.push(resolvePackage(dep, dir));
   for (const dep of Object.keys(manifest.optionalDependencies || {})) {
+    if (excludedOptionalRuntimeDeps.has(dep)) continue;
     const optionalPackage = resolveOptionalPackage(dep, dir);
     if (optionalPackage) pending.push(optionalPackage);
   }

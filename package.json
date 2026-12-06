@@ -84,7 +84,13 @@
       "!node_modules/docx/dist/*.{cjs,d.ts,d.cts}",
       "!node_modules/docx/dist/*.iife.js",
       "!node_modules/jszip/dist/**",
-      "!node_modules/pako/dist/**"
+      "!node_modules/pako/dist/**",
+      "!node_modules/onnxruntime-node/**",
+      "!node_modules/@huggingface/tokenizers/**",
+      "!node_modules/@hyzyla/pdfium/**",
+      "!node_modules/sharp/**",
+      "!node_modules/zxing-wasm/**",
+      "!node_modules/@img/**"
     ],
     "directories": {
       "output": "dist"
