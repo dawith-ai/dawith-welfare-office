@@ -31,14 +31,14 @@
     "docx": "^9.15.2",
     "electron-updater": "^6.8.11",
     "jszip": "^3.10.2",
+    "pdf-lib": "^1.17.1",
     "pdfjs-dist": "^5.4.624"
   },
   "devDependencies": {
     "@playwright/test": "^1.55.0",
     "electron": "^45.0.0",
     "electron-builder": "^26.0.12",
-    "gifenc": "^1.0.3",
-    "pdf-lib": "^1.17.1"
+    "gifenc": "^1.0.3"
   },
   "build": {
     "appId": "site.welfarehub.dawith.welfareoffice",
