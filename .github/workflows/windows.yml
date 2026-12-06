@@ -30,6 +30,16 @@ jobs:
         run: npx playwright install chromium
       - name: Browser regression test
         run: npm run test:e2e
+      - name: Upload browser diagnostics
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-browser-diagnostics
+          path: |
+            test-results/**
+            playwright-report/**
+          if-no-files-found: ignore
+          retention-days: 3
       - name: Build Windows installers
         run: |
           # electron-builder downloads NSIS and produces the Electron build

@@ -132,8 +132,11 @@ test('PDF 데모 양식에서 입력 필드와 밑줄을 찾아 기관 양식함
   await page.locator('#formUpload').setInputFiles({ name: '지원서.pdf', mimeType: 'application/pdf', buffer: await pdfFormBuffer() });
   const analysisResponse = page.waitForResponse((response) => response.url().includes('/api/document-templates/analyze'));
   await page.locator('#formAnalyze').click();
-  const analysis = await (await analysisResponse).json();
+  const response = await analysisResponse;
+  const analysis = await response.json();
+  expect(response.ok(), `PDF analysis returned ${response.status()}: ${JSON.stringify(analysis)}`).toBe(true);
   const staticField = analysis?.analysis?.fields.find((field) => field.type === 'pdf-static');
+  expect(staticField, `PDF fields were not detected: ${JSON.stringify(analysis?.analysis)}`).toBeDefined();
   expect(staticField?.x).toBeGreaterThan(130);
   expect(staticField?.x).toBeLessThan(142);
   await expect(page.locator('#formAnalysis')).toContainText('Applicant');
