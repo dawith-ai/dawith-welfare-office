@@ -361,6 +361,7 @@ test('공개 복지관 신청·동의 PDF의 검색 텍스트 표를 분석해 �
   expect(response.ok(), `NISE PDF analysis returned ${response.status()}: ${JSON.stringify(analysis)}`).toBe(true);
   const fields = analysis.analysis.fields.filter((field) => field.type === 'pdf-ocr');
   expect(fields.length, `Expected application fields only, got ${JSON.stringify(analysis.analysis.fields)}`).toBeGreaterThanOrEqual(8);
+  expect(fields.some((field) => field.label === '주소'), 'The address cell must remain detectable beside application-route checkboxes').toBe(true);
   expect(fields.every((field) => field.pageIndex === 0), 'Legal text on the consent page must not become fillable fields').toBe(true);
   await page.locator('#formSave').click();
   await expect(page.locator('#formFillPanel')).toBeVisible({ timeout: 60000 });

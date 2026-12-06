@@ -288,18 +288,18 @@ function inferScannedPdfFields({ ocrPages, pageSizes, imagePages }) {
         });
         return { inner, content, width: x1 - x0 };
       });
-      const rowText = cells.flatMap((cell) => cell.content.map((word) => word.text)).join('').replace(/\s+/g, '');
-      if (/□|동의함|동의하지않음|동의하십니까|제공에동의|SMS/.test(rowText)) continue;
       for (let cellIndex = 0; cellIndex < cells.length - 1; cellIndex += 1) {
         const labelCell = cells[cellIndex];
         const valueCell = cells[cellIndex + 1];
         const labelText = labelCell.content.map((word) => word.text).join(' ').replace(/[\s:：*·ㆍ]+/g, ' ').trim();
+        const valueText = valueCell.content.map((word) => word.text).join('').replace(/\s+/g, '');
         const displayLabel = labelText.replace(/^[*•※#\s]+/, '').replace(/(?<=\p{Script=Hangul})\s+(?=\p{Script=Hangul})/gu, '').replace(/\s+/g, ' ').trim();
         const compactLabel = displayLabel.replace(/[\s()[\]【】「」『』.,，.·ㆍ:：/]/g, '');
         const labelWords = labelText.split(/\s+/).filter(Boolean);
         if (compactLabel.length < 2 || compactLabel.length > 16 || labelText.length > 24 || labelWords.length > 10) continue;
         if (/동의|개인정보|보유기간|수집|이용|제공|목적|사업|서류|증빙|제출|업무|항목|기간|선택정보|필수정보/.test(compactLabel)) continue;
         if (/^(성별남여|구분|내용|비고|연락처받는곳|전화|주소우편|지않음|않음)$/.test(compactLabel)) continue;
+        if (/□|동의함|동의하지않음|동의하십니까|제공에동의|SMS/.test(valueText)) continue;
         if (labelCell.width > width * 0.34 || labelCell.width < rowHeight * 0.55) continue;
         if ((valueCell.inner.y1 - valueCell.inner.y0) / scale < 8 || valueCell.width / scale < 30 || valueCell.width < rowHeight * 1.25 || valueCell.width > width * 0.75) continue;
         const valueHasText = valueCell.content.some((word) => !/^[\s.[\]()/·ㆍ_＿0-9남여년월일-]+$/.test(word.text));
