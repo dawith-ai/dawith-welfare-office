@@ -92,7 +92,7 @@ jobs:
           $traceFile = Join-Path $env:RUNNER_TEMP 'dawith-welfare-office-installed-startup.log'
           $previousTraceFile = $env:DAWITH_STARTUP_TRACE_FILE
           $env:DAWITH_STARTUP_TRACE_FILE = $traceFile
-          $process = Start-Process -FilePath $installedApp -ArgumentList @('--disable-gpu', "--user-data-dir=$userDataDir", '--enable-logging=file', "--log-file=$logFile") -PassThru
+          $process = Start-Process -FilePath $installedApp -ArgumentList @('--disable-gpu', "--user-data-dir=$userDataDir", '--enable-logging=file', "--log-file=$logFile") -Environment @{ APPDATA = $userDataDir; DAWITH_STARTUP_TRACE_FILE = $traceFile } -PassThru
           try {
             $deadline = (Get-Date).AddSeconds(20)
             $listener = $null
@@ -161,9 +161,11 @@ jobs:
             }
           }
       - name: Upload installers
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: dawith-welfare-office-windows
           path: |
             dist/*
             dist-win/*
+          if-no-files-found: ignore
