@@ -3,6 +3,7 @@ const DB_NAME = 'dawith-form-library';
 const STORE_NAME = 'templates';
 const HWP_ENGINE = './vendor/rhwp/rhwp.js';
 const PDF_WORKER = './vendor/pdf.worker.min.mjs';
+const TESSERACT_ROOT = './vendor/tesseract/';
 const PROFILE_KEY = 'dawith-tools-profile-v1';
 const $ = (selector) => document.querySelector(selector);
 const escapeHtml = (value) => window.escapeHtml(value);
@@ -21,6 +22,29 @@ let selectedFile = null;
 let analysis = null;
 let savedItems = [];
 let dbPromise;
+let koreanOcrWorkerPromise;
+
+async function getKoreanOcrWorker() {
+  if (!koreanOcrWorkerPromise) {
+    koreanOcrWorkerPromise = (async () => {
+      const tesseract = await import(`${TESSERACT_ROOT}tesseract.esm.min.js`);
+      const { createWorker, PSM } = tesseract.default || tesseract;
+      const worker = await createWorker('kor', 1, {
+        workerPath: new URL(`${TESSERACT_ROOT}worker.min.js`, import.meta.url).href,
+        corePath: new URL(`${TESSERACT_ROOT}tesseract-core-simd-lstm.wasm.js`, import.meta.url).href,
+        langPath: new URL(`${TESSERACT_ROOT}lang/`, import.meta.url).href,
+        gzip: true,
+        workerBlobURL: false,
+      });
+      await worker.setParameters({ tessedit_pageseg_mode: String(PSM.SPARSE_TEXT), preserve_interword_spaces: '1' });
+      return worker;
+    })().catch((error) => {
+      koreanOcrWorkerPromise = null;
+      throw error;
+    });
+  }
+  return koreanOcrWorkerPromise;
+}
 
 function database() {
   if (!dbPromise) dbPromise = new Promise((resolve, reject) => {
@@ -136,17 +160,41 @@ function inferTableBlanks(document) {
   const tables = [...document.getElementsByTagNameNS('*', 'tbl')];
   const blankPattern = /^[_＿.．·…\-－\s]{3,}$/;
   tables.forEach((table, tableIndex) => {
-    directChildrenByName(table, 'tr').forEach((row, rowIndex) => {
+    const rows = directChildrenByName(table, 'tr');
+    const cellTexts = rows.map((row) => directChildrenByName(row, 'tc').map((cell) => [...cell.getElementsByTagNameNS('*', 't')].map((node) => node.textContent || '').join('').trim()));
+    rows.forEach((row, rowIndex) => {
       const cells = directChildrenByName(row, 'tc');
       cells.forEach((cell, cellIndex) => {
         const sourceText = [...cell.getElementsByTagNameNS('*', 't')].map((node) => node.textContent || '').join('').trim();
         const labelCell = cells[cellIndex - 1];
         const label = labelCell ? [...labelCell.getElementsByTagNameNS('*', 't')].map((node) => node.textContent || '').join('').trim() : '';
-        if (blankPattern.test(sourceText) && label && !blankPattern.test(label)) {
+        if ((blankPattern.test(sourceText) || !sourceText) && label && !blankPattern.test(label)) {
           fields.push({ key: `table_${tableIndex + 1}_${rowIndex + 1}_${cellIndex + 1}`, label, type: 'table-blank', sourceText, tableIndex, rowIndex, cellIndex, confidence: 'inferred', required: false, order: fields.length + 1 });
         }
       });
     });
+    for (let headerIndex = 0; headerIndex + 2 < rows.length; headerIndex += 1) {
+      const headers = cellTexts[headerIndex];
+      if (headers.length < 3 || headers.filter((text) => text && !blankPattern.test(text)).length < 3) continue;
+      const bodyRows = [];
+      for (let rowIndex = headerIndex + 1; rowIndex < rows.length; rowIndex += 1) {
+        const cells = cellTexts[rowIndex];
+        if (cells.length !== headers.length || cells.some((text) => text && !blankPattern.test(text))) break;
+        bodyRows.push(rowIndex);
+      }
+      if (bodyRows.length < 2) continue;
+      for (let rowOffset = 0; rowOffset < bodyRows.length; rowOffset += 1) {
+        for (let cellIndex = 0; cellIndex < headers.length; cellIndex += 1) {
+          const label = headers[cellIndex];
+          if (!label || blankPattern.test(label)) continue;
+          const rowIndex = bodyRows[rowOffset];
+          const key = `table_${tableIndex + 1}_${rowIndex + 1}_${cellIndex + 1}`;
+          if (fields.some((field) => field.key === key)) continue;
+          const rowNumber = rowOffset + 1;
+          fields.push({ key, label: `${label} (${rowNumber}번째 행)`, matchLabel: label, type: 'table-blank', sourceText: '', tableIndex, rowIndex, cellIndex, confidence: 'inferred', required: false, order: fields.length + 1 });
+        }
+      }
+    }
   });
   return fields;
 }
@@ -211,7 +259,11 @@ async function analyzeHwpxFile(file, bytes) {
     labels.add(field.label);
     return true;
   })].slice(0, 80).map((field, index) => ({ ...field, order: index + 1 }));
-  return { format: 'hwpx', fileName: sourceFormat === 'hwp' ? safeFileName(file.name.replace(/\.hwp$/i, '.hwpx')) : safeFileName(file.name), sourceFormat, outputFormat: 'hwpx', data: payload, fields, pages, extractedText: text, warnings: fields.length ? [] : ['양식에서 {{항목명}} 태그나 “항목: ______” 형태의 입력란을 찾지 못했습니다. 양식 원본을 확인한 뒤 등록하세요.'], ready: fields.length > 0 };
+  const warnings = [];
+  if (fields.some((field) => field.confidence === 'inferred')) warnings.push('표·밑줄 모양으로 입력 위치를 추정했습니다. 작성본을 원본과 대조하세요.');
+  if (!fields.length) warnings.push('양식에서 {{항목명}} 태그나 “항목: ______” 형태의 입력란을 찾지 못했습니다. 양식 원본을 확인한 뒤 등록하세요.');
+  const coverage = { pagesTotal: pages || null, sectionsAnalyzed: hwpx.sectionNames.length, tableCandidates: fields.filter((field) => field.type === 'table-blank').length, inferredCount: fields.filter((field) => field.confidence === 'inferred').length, reviewRequired: warnings.length > 0 };
+  return { format: 'hwpx', fileName: sourceFormat === 'hwp' ? safeFileName(file.name.replace(/\.hwp$/i, '.hwpx')) : safeFileName(file.name), sourceFormat, outputFormat: 'hwpx', data: payload, fields, pages, coverage, extractedText: text, warnings, ready: fields.length > 0 };
 }
 
 async function loadPdfStructure(bytes) {
@@ -223,10 +275,16 @@ async function loadPdfStructure(bytes) {
   const pageTexts = [];
   const textItems = [];
   const widgetsByName = new Map();
+  const layoutFields = [];
+  let pagesWithLayoutAnalyzed = 0;
+  let layoutPagesSkipped = 0;
+  let scannedPageCount = 0;
+  let scannedPagesWithoutOcr = 0;
   for (let pageIndex = 0; pageIndex < pdf.numPages; pageIndex += 1) {
     const page = await pdf.getPage(pageIndex + 1);
     const content = await page.getTextContent();
-    pageTexts.push(content.items.map((item) => item.str || '').join(' '));
+    const pageText = content.items.map((item) => item.str || '').join(' ');
+    pageTexts.push(pageText);
     for (const item of content.items) textItems.push({ pageIndex, item });
     for (const annotation of await page.getAnnotations({ intent: 'display' })) {
       if (annotation.subtype === 'Widget' && annotation.fieldName && Array.isArray(annotation.rect)) {
@@ -234,10 +292,124 @@ async function loadPdfStructure(bytes) {
         widgetsByName.set(annotation.fieldName, { pageIndex, x: x0, y: y0, width: x1 - x0, height: y1 - y0 });
       }
     }
+    if (pagesWithLayoutAnalyzed >= 20) {
+      layoutPagesSkipped += 1;
+      if (!pageText.trim()) { scannedPageCount += 1; scannedPagesWithoutOcr += 1; }
+      continue;
+    }
+    const scale = 2.4;
+    const viewport = page.getViewport({ scale });
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.ceil(viewport.width);
+    canvas.height = Math.ceil(viewport.height);
+    const context = canvas.getContext('2d', { willReadFrequently: true });
+    if (context) {
+      await page.render({ canvasContext: context, viewport }).promise;
+      const image = context.getImageData(0, 0, canvas.width, canvas.height);
+      let ocrWords = [];
+      if (!pageText.trim()) {
+        scannedPageCount += 1;
+        try {
+          const worker = await getKoreanOcrWorker();
+          const { data } = await worker.recognize(canvas, {}, { blocks: true });
+          for (const block of data.blocks || []) for (const paragraph of block.paragraphs || []) for (const line of paragraph.lines || []) ocrWords.push(...line.words);
+        } catch (error) {
+          scannedPagesWithoutOcr += 1;
+          console.warn('Local Korean PDF OCR failed:', error?.message || error);
+        }
+      }
+      layoutFields.push(...inferPdfLayoutFields(image, content.items, viewport, pageIndex, page.view[3] - page.view[1], scale, ocrWords));
+      pagesWithLayoutAnalyzed += 1;
+    }
+    canvas.width = 0;
+    canvas.height = 0;
+    page.cleanup();
   }
   const pageCount = pdf.numPages;
   await pdf.destroy();
-  return { pageTexts, textItems, widgetsByName, pageCount };
+  return { pageTexts, textItems, widgetsByName, layoutFields, pagesWithLayoutAnalyzed, layoutPagesSkipped, scannedPageCount, scannedPagesWithoutOcr, pageCount };
+}
+
+function groupPixelLines(counts, threshold, maxGap = 2) {
+  const groups = [];
+  let start = -1;
+  let end = -1;
+  for (let index = 0; index < counts.length; index += 1) {
+    if (counts[index] >= threshold) {
+      if (start < 0) start = index;
+      end = index;
+    } else if (start >= 0 && index - end > maxGap) {
+      groups.push(Math.round((start + end) / 2));
+      start = -1;
+    }
+  }
+  if (start >= 0) groups.push(Math.round((start + end) / 2));
+  return groups;
+}
+
+function inferPdfLayoutFields(image, items, viewport, pageIndex, pageHeight, scale, ocrWords = []) {
+  const { width, height, data } = image;
+  const rows = new Uint32Array(height);
+  for (let y = 0; y < height; y += 1) {
+    let run = 0;
+    for (let x = 0; x < width; x += 1) {
+      const offset = (y * width + x) * 4;
+      if (data[offset] < 170 && data[offset + 1] < 170 && data[offset + 2] < 170) { run += 1; rows[y] = Math.max(rows[y], run); }
+      else run = 0;
+    }
+  }
+  const horizontal = groupPixelLines(rows, width * .24, 2);
+  const tableRows = horizontal.slice(0, -1).map((top, index) => ({ top, bottom: horizontal[index + 1] })).filter(({ top, bottom }) => bottom - top >= 22 && bottom - top <= height * .22);
+  const words = items.filter((item) => String(item.str || '').trim()).map((item) => {
+    const x = Number(item.transform?.[4] || 0);
+    const y = Number(item.transform?.[5] || 0);
+    const itemWidth = Math.max(1, Number(item.width || item.height || 1));
+    const itemHeight = Math.max(1, Number(item.height || item.transform?.[3] || 1));
+    const rect = viewport.convertToViewportRectangle([x, y - itemHeight * .2, x + itemWidth, y + itemHeight * .8]);
+    return { text: item.str, bbox: { x0: Math.min(rect[0], rect[2]), y0: Math.min(rect[1], rect[3]), x1: Math.max(rect[0], rect[2]), y1: Math.max(rect[1], rect[3]) } };
+  });
+  words.push(...ocrWords.filter((word) => Number(word.confidence || 0) >= 42 && word.bbox).map((word) => ({ text: word.text, bbox: word.bbox })));
+  const fields = [];
+  for (const { top, bottom } of tableRows) {
+    const rowHeight = bottom - top;
+    const columns = new Uint32Array(width);
+    for (let x = 0; x < width; x += 1) {
+      let run = 0;
+      for (let y = top; y < bottom; y += 1) {
+        const offset = (y * width + x) * 4;
+        if (data[offset] < 170 && data[offset + 1] < 170 && data[offset + 2] < 170) { run += 1; columns[x] = Math.max(columns[x], run); }
+        else run = 0;
+      }
+    }
+    const vertical = groupPixelLines(columns, (bottom - top) * .78, 1);
+    if (vertical.length < 3) continue;
+    const inset = Math.max(3, Math.round(scale * 1.7));
+    const cells = vertical.slice(0, -1).map((x0, index) => {
+      const x1 = vertical[index + 1];
+      const inner = { x0: x0 + inset, x1: x1 - inset, y0: top + inset, y1: bottom - inset };
+      const content = words.filter((word) => {
+        const centerX = (word.bbox.x0 + word.bbox.x1) / 2;
+        const centerY = (word.bbox.y0 + word.bbox.y1) / 2;
+        return centerX >= inner.x0 && centerX <= inner.x1 && centerY >= inner.y0 && centerY <= inner.y1;
+      });
+      return { inner, content, width: x1 - x0 };
+    });
+    for (let cellIndex = 0; cellIndex < cells.length - 1; cellIndex += 1) {
+      const labelCell = cells[cellIndex];
+      const valueCell = cells[cellIndex + 1];
+      const labelText = labelCell.content.map((word) => word.text).join(' ').replace(/[\s:：*·ㆍ]+/g, ' ').trim();
+      const valueText = valueCell.content.map((word) => word.text).join('').replace(/\s+/g, '');
+      const label = labelText.replace(/^[*•※#\s]+/, '').replace(/(?<=\p{Script=Hangul})\s+(?=\p{Script=Hangul})/gu, '').replace(/\s+/g, ' ').trim();
+      const compact = label.replace(/[\s()[\]【】「」『』.,，·ㆍ:：/]/g, '');
+      const valueHasText = valueCell.content.some((word) => !/^[\s.[\]()/·ㆍ_＿0-9남여년월일-]+$/.test(word.text));
+      if (compact.length < 2 || compact.length > 16 || labelText.length > 24 || /동의|개인정보|보유기간|수집|이용|제공|목적|사업|서류|증빙|제출|업무|항목|기간/.test(compact)) continue;
+      if (/^(성별남여|구분|내용|비고|전화|주소우편|않음)$/.test(compact) || /□|동의함|동의하지않음|동의하십니까/.test(valueText)) continue;
+      if (labelCell.width > width * .34 || labelCell.width < rowHeight * .55 || (valueCell.inner.y1 - valueCell.inner.y0) / scale < 8 || valueCell.width / scale < 30 || valueCell.width < rowHeight * 1.25 || valueCell.width > width * .75 || valueHasText) continue;
+      const { x0, x1, y0, y1 } = valueCell.inner;
+      fields.push({ key: `pdf_layout_${fields.length + 1}`, label, type: 'pdf-layout', pageIndex, x: x0 / scale, y: pageHeight - y1 / scale, width: (x1 - x0) / scale, height: (y1 - y0) / scale, fontSize: Math.max(8, Math.min(12, (y1 - y0) / scale * .42)), confidence: 'inferred', required: false });
+    }
+  }
+  return fields;
 }
 
 function makePdfWidgetFields(pdfFields, widgetsByName) {
@@ -265,15 +437,33 @@ function makePdfStaticFields(textItems, existingFields) {
 }
 
 async function analyzePdfFile(file, bytes) {
-  const { pageTexts, textItems, widgetsByName, pageCount } = await loadPdfStructure(bytes);
+  const { pageTexts, textItems, widgetsByName, layoutFields, pagesWithLayoutAnalyzed, layoutPagesSkipped, scannedPageCount, scannedPagesWithoutOcr, pageCount } = await loadPdfStructure(bytes);
   const pdfDocument = await PDFLib.PDFDocument.load(bytes);
   const pdfFields = pdfDocument.getForm().getFields();
   const widgetFields = makePdfWidgetFields(pdfFields, widgetsByName);
-  const formFields = [...widgetFields, ...makePdfStaticFields(textItems, widgetFields)].slice(0, 80).map((field, index) => ({ ...field, order: index + 1 }));
+  const foundFields = [...widgetFields, ...makePdfStaticFields(textItems, widgetFields)];
+  const existingPositions = new Set(foundFields.map((field) => `${field.pageIndex}:${Math.round(field.x)}:${Math.round(field.y)}`));
+  const formFields = [...foundFields, ...layoutFields.filter((field) => !existingPositions.has(`${field.pageIndex}:${Math.round(field.x)}:${Math.round(field.y)}`))].slice(0, 80).map((field, index) => ({ ...field, order: index + 1 }));
   const warnings = [];
   if (pdfFields.length > widgetFields.length) warnings.push('체크박스·선택 목록은 자동 작성에서 제외됩니다. 체크 상태는 원본 파일에서 확인하세요.');
-  if (!formFields.length) warnings.push('입력 필드를 찾지 못했습니다. 스캔본 PDF는 OCR 분석이 필요합니다.');
-  return { format: 'pdf', fileName: safeFileName(file.name), sourceFormat: 'pdf', outputFormat: 'pdf', data: bytes, fields: formFields, pages: pageCount, extractedText: pageTexts.join('\n'), warnings, ready: formFields.length > 0 };
+  if (scannedPageCount) warnings.push(scannedPagesWithoutOcr
+    ? `${scannedPagesWithoutOcr}쪽은 한글 OCR을 마치지 못했습니다. 네트워크·브라우저 자원을 확인하고 원본을 직접 대조하세요.`
+    : `스캔 ${scannedPageCount}쪽을 이 브라우저 안에서 한글 OCR로 분석했습니다. 인식 결과와 입력 위치를 원본과 대조하세요.`);
+  if (layoutPagesSkipped) warnings.push(`${layoutPagesSkipped}쪽은 표 선 분석 범위(최대 20쪽)를 넘어 확인되지 않았습니다.`);
+  if (formFields.some((field) => field.type === 'pdf-layout')) warnings.push('표 선과 글자 위치로 입력 칸을 추정했습니다. 작성본을 원본과 대조하세요.');
+  if (!formFields.length) warnings.push('입력 필드를 찾지 못했습니다. 직접 입력할 수 있는 PDF 텍스트 필드나 검색 가능한 표 양식인지 확인하세요.');
+  const coverage = {
+    pagesTotal: pageCount,
+    pagesWithNativeTextAnalyzed: pageTexts.filter((text) => text.trim()).length,
+    pagesWithLayoutAnalyzed,
+    layoutScanTruncated: layoutPagesSkipped > 0,
+    scannedPageCount,
+    scannedPagesWithoutOcr,
+    fieldsBySource: Object.fromEntries(['pdf-widget', 'pdf-static', 'pdf-layout'].map((type) => [type, formFields.filter((field) => field.type === type).length])),
+    inferredCount: formFields.filter((field) => field.confidence === 'inferred').length,
+    reviewRequired: scannedPageCount > 0 || layoutPagesSkipped > 0 || formFields.some((field) => field.confidence === 'inferred') || warnings.length > 0 || !formFields.length,
+  };
+  return { format: 'pdf', fileName: safeFileName(file.name), sourceFormat: 'pdf', outputFormat: 'pdf', data: bytes, fields: formFields, pages: pageCount, coverage, extractedText: pageTexts.join('\n'), warnings, ready: formFields.length > 0 };
 }
 
 async function analyzeSelectedFile() {
@@ -297,7 +487,16 @@ async function analyzeSelectedFile() {
 
 function renderAnalysis() {
   const canSave = analysis.fields.length > 0;
-  analysisPanel.innerHTML = `<div class="analysis-head"><div><h2>찾은 입력 항목 <span class="count">${analysis.fields.length}</span></h2><p>${escapeHtml(analysis.fileName)} · ${analysis.pages ? `총 ${analysis.pages}쪽 · ` : ''}찾은 항목 이름을 확인하세요.</p></div><div class="analysis-tools"><button class="small-button" id="cancelAnalysis" type="button">취소</button><button class="small-button solid" id="saveTemplate" type="button" ${canSave ? '' : 'disabled'}>양식함에 저장</button></div></div>${analysis.fields.length ? `<div class="field-list">${analysis.fields.map((field, index) => `<label class="field-row"><span><input class="field-include" type="checkbox" data-index="${index}" checked aria-label="${escapeHtml(field.label)} 사용"><input class="field-label" data-index="${index}" value="${escapeHtml(field.label)}" aria-label="항목 이름 수정"><small class="confidence ${field.confidence}">${field.confidence === 'observed' ? '문서에서 확인' : '자동 추정'}</small></span></label>`).join('')}</div>` : '<p class="panel-empty">찾은 항목이 없습니다. 양식 저장은 할 수 있지만 자동으로 채울 수 있는 칸이 없습니다.</p>'}${analysis.warnings.length ? `<ul class="warning-list">${analysis.warnings.map((warning) => `<li>${escapeHtml(warning)}</li>`).join('')}</ul>` : ''}`;
+  const coverage = analysis.coverage;
+  const coverageDetail = coverage?.fieldsBySource
+    ? `<span>PDF 입력란 ${coverage.fieldsBySource['pdf-widget'] || 0}개 · 밑줄 ${coverage.fieldsBySource['pdf-static'] || 0}개 · 표 위치 ${coverage.fieldsBySource['pdf-layout'] || 0}개</span>${coverage.scannedPagesWithoutOcr ? `<strong>검색 글자 없는 스캔 ${coverage.scannedPagesWithoutOcr}쪽은 OCR 없이 확인되지 않았습니다.</strong>` : ''}${coverage.layoutScanTruncated ? '<strong>20쪽 이후 표 분석은 생략됐습니다.</strong>' : ''}`
+    : coverage ? `<span>HWPX 구역 ${coverage.sectionsAnalyzed}개 · 표 입력 칸 ${coverage.tableCandidates}개</span>` : '';
+  const coverageExtent = coverage?.pagesWithLayoutAnalyzed !== undefined
+    ? `총 ${coverage.pagesTotal}쪽 · 표 구조 ${coverage.pagesWithLayoutAnalyzed}쪽 확인`
+    : `HWPX 구역 ${coverage?.sectionsAnalyzed || 0}개 분석`;
+  const coveragePanel = coverage ? `<div class="coverage-summary"><b>분석 범위</b><span>${coverageExtent}</span>${coverageDetail}<small>자동 감지 결과입니다. 모든 입력 칸이 탐지되었는지 원본과 대조하세요.</small></div>` : '';
+  const needsReview = Boolean(coverage?.reviewRequired || analysis.warnings.length);
+  analysisPanel.innerHTML = `<div class="analysis-head"><div><h2>찾은 입력 항목 <span class="count">${analysis.fields.length}</span></h2><p>${escapeHtml(analysis.fileName)} · ${analysis.pages ? `총 ${analysis.pages}쪽 · ` : ''}찾은 항목 이름을 확인하세요.${needsReview ? ' · 원본 검토 필요' : ''}</p></div><div class="analysis-tools"><button class="small-button" id="cancelAnalysis" type="button">취소</button><button class="small-button solid" id="saveTemplate" type="button" ${canSave ? '' : 'disabled'}>양식함에 저장</button></div></div>${coveragePanel}${analysis.fields.length ? `<div class="field-list">${analysis.fields.map((field, index) => `<label class="field-row"><span><input class="field-include" type="checkbox" data-index="${index}" checked aria-label="${escapeHtml(field.label)} 사용"><input class="field-label" data-index="${index}" value="${escapeHtml(field.label)}" aria-label="항목 이름 수정"><small class="confidence ${field.confidence}">${field.confidence === 'observed' ? '문서에서 확인' : '자동 추정'}</small></span></label>`).join('')}</div>` : '<p class="panel-empty">찾은 항목이 없습니다. 양식 저장은 할 수 있지만 자동으로 채울 수 있는 칸이 없습니다.</p>'}${analysis.warnings.length ? `<ul class="warning-list">${analysis.warnings.map((warning) => `<li>${escapeHtml(warning)}</li>`).join('')}</ul>` : ''}`;
   analysisPanel.hidden = false;
   $('#cancelAnalysis').addEventListener('click', () => { analysis = null; analysisPanel.hidden = true; showStatus(''); welcomePanel.hidden = false; });
   $('#saveTemplate').addEventListener('click', (event) => runAction(saveAnalyzedTemplate, event.currentTarget));
@@ -435,7 +634,15 @@ function replaceHwpxField(xml, field, value) {
     const table = [...document.getElementsByTagNameNS('*', 'tbl')][field.tableIndex];
     const row = table && directChildrenByName(table, 'tr')[field.rowIndex];
     const cell = row && directChildrenByName(row, 'tc')[field.cellIndex];
-    const textNode = cell && [...cell.getElementsByTagNameNS('*', 't')].find((node) => (node.textContent || '').trim() === field.sourceText);
+    let textNode = cell && [...cell.getElementsByTagNameNS('*', 't')].find((node) => (node.textContent || '').trim() === field.sourceText);
+    if (!textNode && !field.sourceText) {
+      const run = cell && [...cell.getElementsByTagNameNS('*', 'run')].at(-1);
+      if (run) {
+        const prefix = run.prefix ? `${run.prefix}:` : '';
+        textNode = document.createElementNS(run.namespaceURI, `${prefix}t`);
+        run.appendChild(textNode);
+      }
+    }
     if (!textNode) return xml;
     textNode.textContent = String(value).replace(/\r?\n/g, ' ');
     return new XMLSerializer().serializeToString(document);
@@ -451,7 +658,7 @@ async function renderHwpx(item, values) {
     const original = await entry.async('text');
     let updated = item.fields.reduce((xml, field) => {
       const raw = String(values[field.key] ?? '');
-      const encoded = raw.split(/\r?\n/).map(escapeXml).join(body ? '<hp:lineBreak/>' : ' ');
+      const encoded = field.type === 'table-blank' ? raw : raw.split(/\r?\n/).map(escapeXml).join(body ? '<hp:lineBreak/>' : ' ');
       return raw ? replaceHwpxField(xml, field, encoded) : xml;
     }, original);
     if (body && updated !== original) updated = updated.replace(/<hp:linesegarray>[\s\S]*?<\/hp:linesegarray>/g, '');

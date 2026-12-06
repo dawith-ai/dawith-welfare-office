@@ -32,7 +32,9 @@ const server = createServer(async (request, response) => {
 async function hwpxFixture() {
   const zip = new JSZip();
   zip.file('mimetype', 'application/hwp+zip', { compression: 'STORE' });
-  zip.file('Contents/section0.xml', '<?xml version="1.0" encoding="UTF-8"?><hs:sec xmlns:hs="urn:section" xmlns:hp="urn:para"><hp:p><hp:run><hp:t>Name: ________</hp:t></hp:run></hp:p><hp:p><hp:run><hp:t>{{기관명}}</hp:t></hp:run></hp:p></hs:sec>');
+  const cell = (text) => `<hp:tc><hp:subList><hp:p><hp:run>${text ? `<hp:t>${text}</hp:t>` : ''}</hp:run></hp:p></hp:subList></hp:tc>`;
+  const row = (values) => `<hp:tr>${values.map((value) => cell(value)).join('')}</hp:tr>`;
+  zip.file('Contents/section0.xml', `<?xml version="1.0" encoding="UTF-8"?><hs:sec xmlns:hs="urn:section" xmlns:hp="urn:para"><hp:p><hp:run><hp:t>Name: ________</hp:t></hp:run></hp:p><hp:p><hp:run><hp:t>{{기관명}}</hp:t></hp:run></hp:p><hp:tbl>${row(['성명', '연락처', '관계'])}${row(['', '', ''])}${row(['', '', ''])}</hp:tbl></hs:sec>`);
   return zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' });
 }
 
@@ -51,8 +53,22 @@ async function pdfFixture() {
   const pdf = await PDFDocument.create();
   const page = pdf.addPage([300, 220]);
   page.drawText('Applicant: __________', { x: 24, y: 180, font: await pdf.embedFont(StandardFonts.Helvetica), size: 10 });
+  page.drawLine({ start: { x: 30, y: 75 }, end: { x: 270, y: 75 }, thickness: 1 });
+  page.drawLine({ start: { x: 30, y: 35 }, end: { x: 270, y: 35 }, thickness: 1 });
+  page.drawLine({ start: { x: 30, y: 75 }, end: { x: 30, y: 35 }, thickness: 1 });
+  page.drawLine({ start: { x: 110, y: 75 }, end: { x: 110, y: 35 }, thickness: 1 });
+  page.drawLine({ start: { x: 270, y: 75 }, end: { x: 270, y: 35 }, thickness: 1 });
+  page.drawText('Name', { x: 45, y: 50, font: await pdf.embedFont(StandardFonts.Helvetica), size: 10 });
   pdf.getForm().createTextField('office').addToPage(page, { x: 24, y: 130, width: 140, height: 24 });
   pdf.getForm().createCheckBox('consent').addToPage(page, { x: 24, y: 90, width: 16, height: 16 });
+  return Buffer.from(await pdf.save());
+}
+
+async function scannedPdfFixture() {
+  const pdf = await PDFDocument.create();
+  const page = pdf.addPage([595, 842]);
+  const image = await pdf.embedPng(await readFile(path.join(root, 'tests/fixtures/scanned-welfare-form.png')));
+  page.drawImage(image, { x: 0, y: 0, width: 595, height: 842 });
   return Buffer.from(await pdf.save());
 }
 
@@ -103,17 +119,20 @@ try {
   await page.locator('#fileInput').setInputFiles({ name: '상담기록.hwpx', mimeType: 'application/zip', buffer: hwpx });
   await page.locator('#analyzeButton').click();
   await page.locator('#saveTemplate').waitFor();
-  assert.equal(await page.locator('.field-label').count(), 2, 'HWPX tag and blank fields are found');
+  assert.equal(await page.locator('.field-label').count(), 8, 'HWPX tags, labeled blanks, and six repeated table cells are found');
+  assert.equal(await page.locator('.field-label').evaluateAll((nodes) => nodes.filter((node) => /^성명 \(\d번째 행\)$/.test(node.value)).length), 2, 'both blank body rows inherit the appropriate header labels');
   await page.locator('#saveTemplate').click();
   await page.locator('.library-item').first().click();
   await page.locator('[data-field-key="hwp_1"]').fill('첫 상담 내용');
   await page.locator('[data-field-key="기관명"]').fill('다위복지관');
+  await page.locator('[data-field-key^="table_"]').first().fill('가족 이름');
   const hwpxDownload = page.waitForEvent('download', { timeout: 15000 });
   await page.locator('#downloadFilled').click();
   const hwpxFile = await hwpxDownload.catch(async (error) => { console.log('DOWNLOADSTATUS', await statusText(page)); throw error; });
   const hwpxOut = await JSZip.loadAsync(await readFile(await hwpxFile.path()));
   const section = await hwpxOut.file('Contents/section0.xml').async('text');
   assert.match(section, /첫 상담 내용/);
+  assert.match(section, /가족 이름/);
   assert.match(section, /다위복지관/);
   assert.doesNotMatch(section, /\{\{기관명\}\}/);
   await page.reload();
@@ -158,12 +177,16 @@ try {
   await page.locator('#analyzeButton').click();
   await page.locator('#saveTemplate').waitFor();
   const pdfFieldCount = await page.locator('.field-label').count();
-  if (pdfFieldCount !== 2) console.log('PDFLABELS', await page.locator('.field-label').evaluateAll((nodes) => nodes.map((node) => node.value)));
-  assert.equal(pdfFieldCount, 2, 'PDF widget and underscored label are found');
+  await page.screenshot({ path: '/tmp/forms-analysis-coverage.png' });
+  if (pdfFieldCount < 3) console.log('PDFLABELS', await page.locator('.field-label').evaluateAll((nodes) => nodes.map((node) => node.value)));
+  assert.ok(pdfFieldCount >= 3, `PDF widgets, underlined labels, and drawn table cells are found (found ${pdfFieldCount})`);
+  assert.ok(await page.locator('.field-label').evaluateAll((nodes) => nodes.some((node) => node.value === 'Name')), 'vector table label is found even when other PDF fields already exist');
   await page.locator('#saveTemplate').click();
   await page.getByRole('button', { name: /신청서\.pdf/ }).click();
   await page.locator('[data-field-key="office"]').fill('Dawith Office');
   await page.locator('[data-field-key="pdf_2"]').fill('KIM');
+  const tableField = await page.locator('[data-field-key^="pdf_layout_"]').first();
+  await tableField.fill('TABLE VALUE');
   const pdfDownload = page.waitForEvent('download');
   await page.locator('#downloadFilled').click();
   const pdfFile = await pdfDownload;
@@ -171,6 +194,25 @@ try {
   assert.equal(writtenPdf.getPageCount(), 1);
   assert.equal(writtenPdf.getForm().getTextField('office').isReadOnly(), true, 'PDF text widget is locked after overlay');
   assert.equal(await page.locator('.library-item').count(), 3);
+
+  await page.locator('#fileInput').setInputFiles({ name: '스캔신청서.pdf', mimeType: 'application/pdf', buffer: await scannedPdfFixture() });
+  await page.locator('#institutionInput').fill('다위복지관');
+  await page.locator('#analyzeButton').click();
+  await page.locator('#saveTemplate').waitFor({ timeout: 60000 });
+  const scannedLabels = await page.locator('.field-label').evaluateAll((nodes) => nodes.map((node) => node.value));
+  if (!scannedLabels.length) console.log('SCANNED_PDF_ANALYSIS', await page.locator('#analysisPanel').innerText());
+  assert.ok(scannedLabels.includes('이름'), `Korean OCR detects the scanned name field: ${scannedLabels.join(', ')}`);
+  assert.match(await page.locator('#analysisPanel').innerText(), /한글 OCR로 분석/);
+  await page.locator('#saveTemplate').click();
+  await page.getByRole('button', { name: /스캔신청서\.pdf/ }).click();
+  const scannedName = page.locator('[data-field-key^="pdf_layout_"]').first();
+  await scannedName.fill('스캔 확인');
+  const scannedDownload = page.waitForEvent('download');
+  await page.locator('#downloadFilled').click();
+  const scannedOutput = await PDFDocument.load(await readFile(await (await scannedDownload).path()));
+  assert.equal(scannedOutput.getPageCount(), 1, 'scanned PDF output keeps the original page');
+  page.once('dialog', (dialog) => dialog.accept());
+  await page.locator('#deleteTemplate').click();
   assert.equal(outboundPosts.length, 0, 'no form file or contents are sent to a server');
   assert.deepEqual(pageErrors, [], `browser has no uncaught errors: ${pageErrors.join('; ')}`);
 

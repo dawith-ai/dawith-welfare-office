@@ -11,5 +11,9 @@
 
 .field-label{width:min(160px,42vw);min-width:70px;border:0;border-bottom:1px solid #d7ded4;background:transparent;color:var(--ink);font:inherit;font-size:12px;font-weight:650;outline-color:#779276}
 .field-include{accent-color:#315945}
+.coverage-summary{display:grid;gap:5px;margin-top:14px;padding:11px 12px;border:1px solid #dfe5dc;background:#f8faf5;color:#536258;font-size:12px;line-height:1.5}
+.coverage-summary b{color:#243d31;font-size:12px}
+.coverage-summary small{color:#637168;font-size:11px;line-height:1.5}
+.coverage-summary strong{color:#805514;font-size:11px;font-weight:700}
 .backup-actions{display:flex;gap:12px;margin-left:auto}.storage-status .backup-actions button{margin:0}
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{scroll-behavior:auto!important;transition:none!important;animation:none!important}}
