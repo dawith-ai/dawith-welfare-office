@@ -594,6 +594,10 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 .form-analysis-head h3, .form-fill-heading h3 { margin: 0; font-size: 14px; }
 .form-analysis-head p, .form-fill-heading p { margin: 5px 0 0; color: var(--muted); font-size: 12px; }
 .form-analysis-status { padding-left: 10px; border-left: 2px solid var(--green); color: var(--green); font-size: 12px; font-weight: 750; white-space: nowrap; }
+.form-analysis-status.needs-review { border-color: var(--amber, #a55b00); color: var(--amber, #a55b00); }
+.form-analysis-coverage { display: grid; gap: 4px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 4px; color: var(--muted); font-size: 12px; }
+.form-analysis-coverage b { color: var(--ink); }
+.form-analysis-coverage strong { color: var(--amber, #a55b00); font-weight: 700; }
 .form-detected-fields, .form-warnings { display: grid; gap: 5px; margin: 0; padding-left: 20px; color: var(--ink); font-size: 12px; line-height: 1.55; }
 .form-detected-fields li { padding: 6px 0; border-bottom: 1px solid var(--line); }
 .form-detected-fields small { display: block; color: var(--muted); font-size: 12px; }

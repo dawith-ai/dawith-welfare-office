@@ -848,7 +848,17 @@ function bindInstitutionForms() {
       const { payload } = await request('./api/document-templates/analyze', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ fileName: file.name, dataBase64: await readFileBase64(file) }) });
       analysis = payload.analysis;
       const panel = $('#formAnalysis'); panel.hidden = false;
-      panel.innerHTML = `<div class="form-analysis-head"><div><h3>분석 결과 · ${escapeHtml(analysis.format.toUpperCase())}</h3><p>${analysis.pages || 1}쪽에서 입력 항목 ${analysis.fieldCount}개를 찾았습니다.</p></div><span class="form-analysis-status">${analysis.ready ? '등록 가능' : '항목 확인 필요'}</span></div>${analysis.warnings?.length ? `<ul class="form-warnings">${analysis.warnings.map((warning) => `<li>${escapeHtml(warning)}</li>`).join('')}</ul>` : ''}<ol class="form-detected-fields">${analysis.fields.map((field) => `<li><span>${escapeHtml(field.label)}</span><small>${field.confidence === 'inferred' ? '문서 모양으로 추정' : '문서에서 확인'} · ${escapeHtml(field.type)}</small></li>`).join('') || '<li>자동으로 찾은 입력 항목이 없습니다. 파일은 등록할 수 있지만 직접 확인이 필요합니다.</li>'}</ol><button id="formSave" class="primary-button" type="button">기관 양식함에 등록</button>`;
+      const coverage = analysis.coverage;
+      const coverageDetail = coverage?.fieldsBySource
+        ? `<span>밑줄 ${coverage.fieldsBySource['pdf-static'] || 0}개 · PDF 입력란 ${coverage.fieldsBySource['pdf-widget'] || 0}개 · 표/OCR 추정 ${coverage.fieldsBySource['pdf-ocr'] || 0}개</span>${coverage.layoutScanTruncated ? '<strong>20쪽 이후 표 구조는 분석되지 않았습니다.</strong>' : ''}`
+        : coverage
+          ? `<span>표 입력 후보 ${coverage.structuredCandidates}개 · 쓰기 위치 확인 ${coverage.structuredWriteTargetsVerified}개 · 위치 미확인 ${coverage.structuredCandidatesNotMapped}개</span>`
+          : '';
+      const coverageSummary = coverage ? `<div class="form-analysis-coverage"><b>분석 범위와 결과</b><span>전체 ${coverage.pagesTotal || '확인 불가'}쪽 · 구조 분석 ${coverage.pagesWithLayoutAnalyzed}쪽</span>${coverageDetail}<span>모양을 보고 추정한 항목 ${coverage.inferredCount}개</span><small>자동 감지 결과입니다. 양식의 모든 빈칸을 빠짐없이 찾았는지 보증하지 않으므로 원본과 대조하세요.</small></div>` : '';
+      const needsReview = Boolean(coverage?.reviewRequired || analysis.warnings?.length);
+      const pageCount = analysis.pages || coverage?.pagesTotal;
+      const pageSummary = pageCount ? `${pageCount}쪽에서` : '쪽 수를 확인하지 못한 문서에서';
+      panel.innerHTML = `<div class="form-analysis-head"><div><h3>분석 결과 · ${escapeHtml(analysis.format.toUpperCase())}</h3><p>${pageSummary} 입력 항목 ${analysis.fieldCount}개를 찾았습니다.</p></div><span class="form-analysis-status ${needsReview ? 'needs-review' : ''}">${analysis.ready ? needsReview ? '등록 가능 · 검토 필요' : '등록 가능' : '항목 확인 필요'}</span></div>${coverageSummary}${analysis.warnings?.length ? `<ul class="form-warnings">${analysis.warnings.map((warning) => `<li>${escapeHtml(warning)}</li>`).join('')}</ul>` : ''}<ol class="form-detected-fields">${analysis.fields.map((field) => { const evidence = field.confidence === 'inferred' || field.type === 'hwp-structured' || field.type === 'pdf-ocr' ? '문서 구조에서 추정' : '문서에서 확인'; return `<li><span>${escapeHtml(field.label)}</span><small>${evidence} · ${escapeHtml(field.type)}</small></li>`; }).join('') || '<li>자동으로 찾은 입력 항목이 없습니다. 파일은 등록할 수 있지만 직접 확인이 필요합니다.</li>'}</ol><button id="formSave" class="primary-button" type="button">기관 양식함에 등록</button>`;
       notice('파일 내용 분석은 이 기기의 로컬 서버에서 처리했습니다. 입력 위치를 확인한 뒤 등록하세요.');
     } catch (error) { notice(error.message || '양식을 분석하지 못했습니다.', true); }
     finally { button.disabled = !file; button.textContent = '다시 분석'; }

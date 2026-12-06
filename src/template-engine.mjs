@@ -280,7 +280,7 @@ function valuesByFormLabel(definitions, valueFor) {
 }
 
 async function makeWritableKordocFields(data, fields) {
-  if (!fields.length) return { fields, unplaced: 0 };
+  if (!fields.length) return { fields, mapped: 0, unplaced: 0 };
   const markers = new Map(fields.map((field, index) => [field.key, `DAWITH_FIELD_${index + 1}_PLACEHOLDER`]));
   const values = valuesByFormLabel(fields, (field) => markers.get(field.key));
   const { fillForm } = await kordocApi();
@@ -306,7 +306,7 @@ async function makeWritableKordocFields(data, fields) {
     collapsed.push({ field, target });
   }
   collapsed.sort((a, b) => a.target.table - b.target.table || a.target.row - b.target.row || a.target.col - b.target.col);
-  return { fields: collapsed.map(({ field }) => field), unplaced: fields.length - writable.length };
+  return { fields: collapsed.map(({ field }) => field), mapped: writable.length, unplaced: fields.length - writable.length };
 }
 
 function markersHasValue(markers, value) {
@@ -501,7 +501,7 @@ async function analyzeScannedPdf(pdf, pageTexts, { includeTextPages = false, max
     ocrText[pageIndex] = recognizedText;
     page.cleanup();
   }
-  return { fields: inferScannedPdfFields({ ocrPages, pageSizes, imagePages }), text: ocrText.join('\n'), skippedPages };
+  return { fields: inferScannedPdfFields({ ocrPages, pageSizes, imagePages }), text: ocrText.join('\n'), skippedPages, analyzedPages: ocrPages.length };
 }
 
 export async function analyzeImportedTemplate({ fileName, data } = {}) {
@@ -530,6 +530,8 @@ export async function analyzeImportedTemplate({ fileName, data } = {}) {
     let parsedText = '';
     let parsedPages = 0;
     let structuredFields = [];
+    let structuredCandidateCount = 0;
+    let structuredMappedCount = 0;
     let unplacedFields = 0;
     let parserWarning = '';
     try {
@@ -538,9 +540,12 @@ export async function analyzeImportedTemplate({ fileName, data } = {}) {
       if (parsed.success) {
         parsedText = parsed.markdown || '';
         parsedPages = Number(parsed.pageCount || 0);
-        const candidates = expandRepeatedTableFields(parsed.blocks, kordocFormFields(extractFormSchema(parsed.blocks)));
+        const tableCandidates = kordocFormFields(extractFormSchema(parsed.blocks)).filter((field) => field.row >= 0 && field.col >= 0);
+        const candidates = expandRepeatedTableFields(parsed.blocks, tableCandidates);
+        structuredCandidateCount = candidates.length;
         const writable = await makeWritableKordocFields(outputData, candidates);
         structuredFields = writable.fields;
+        structuredMappedCount = writable.mapped;
         unplacedFields = writable.unplaced;
         parserWarning = (parsed.warnings || []).map((warning) => warning.message).filter(Boolean).join(' ');
       } else parserWarning = parsed.message || '고급 문서 분석기가 양식 구조를 읽지 못했습니다.';
@@ -548,7 +553,11 @@ export async function analyzeImportedTemplate({ fileName, data } = {}) {
       parserWarning = '고급 문서 분석기를 실행하지 못해 기본 입력란 분석으로 전환했습니다.';
     }
     if (!parsedText) {
-      try { parsedText = (await readHwpText(outputData)).text; } catch { /* Keep the extracted tag fields. */ }
+      try {
+        const fallback = await readHwpText(outputData);
+        parsedText = fallback.text;
+        parsedPages ||= fallback.pages;
+      } catch { /* Keep the extracted tag fields. */ }
     }
     const fields = combineFields(tagFields(xmlAnalysis), [...structuredFields, ...inferredBlankFields(parsedText, 'hwp')]);
     const warnings = [...conversionWarnings];
@@ -556,7 +565,17 @@ export async function analyzeImportedTemplate({ fileName, data } = {}) {
     if (structuredFields.length) warnings.push('표 구조에서 입력 후보를 찾았습니다. 동의 문구·선택 항목이 포함될 수 있으므로 입력란을 확인한 뒤 사용하세요.');
     if (unplacedFields) warnings.push(`${unplacedFields}개 후보는 원본 표의 쓰기 위치를 안전하게 연결하지 못해 자동 입력 목록에서 뺐습니다.`);
     if (!fields.length) warnings.push('양식에서 표식이나 입력란을 찾지 못했습니다. 원본에 입력 위치를 추가하거나 다른 형식으로 변환해 보세요.');
-    return { format: 'hwpx', fileName: normalizedName, size: buffer.length, pages: parsedPages || (format === '.hwp' ? 0 : undefined), fields, fieldCount: fields.length, ready: fields.length > 0, warnings, guidance: '한글 표·문단 구조와 입력 표식을 분석해 로컬 양식함에 등록합니다.', sourceFormat: format.slice(1), outputFormat: 'hwpx', outputData, extractedText: parsedText };
+    const inferredCount = fields.filter((field) => field.confidence === 'inferred').length;
+    const coverage = {
+      pagesTotal: parsedPages,
+      pagesWithLayoutAnalyzed: parsedPages,
+      structuredCandidates: structuredCandidateCount,
+      structuredWriteTargetsVerified: structuredMappedCount,
+      structuredCandidatesNotMapped: unplacedFields,
+      inferredCount,
+      reviewRequired: inferredCount > 0 || unplacedFields > 0 || warnings.length > 0 || !fields.length,
+    };
+    return { format: 'hwpx', fileName: normalizedName, size: buffer.length, pages: parsedPages || (format === '.hwp' ? 0 : undefined), fields, fieldCount: fields.length, ready: fields.length > 0, coverage, warnings, guidance: '한글 표·문단 구조와 입력 표식을 분석해 로컬 양식함에 등록합니다.', sourceFormat: format.slice(1), outputFormat: 'hwpx', outputData, extractedText: parsedText };
   }
   if (format === '.pdf') {
     const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
@@ -598,16 +617,21 @@ export async function analyzeImportedTemplate({ fileName, data } = {}) {
     }
     let scannedPdfText = '';
     let scannedPdfError = false;
+    let layoutPagesAnalyzed = 0;
     let fields = [...widgets, ...staticFields].slice(0, 80);
     let skippedOcrPages = 0;
-    if (pageTexts.some((text) => !text.trim()) || fields.length < 3) {
+    // Native text and AcroForm widgets do not reveal blank cells drawn as
+    // vector lines. Inspect page geometry even when other fields were found.
+    // Otherwise a PDF with three printed blanks would silently skip every
+    // table cell on that page.
+    {
       try {
-        const hasTextPages = fields.length < 3 && pageTexts.some((text) => text.trim());
-        const scanned = await analyzeScannedPdf(pdf, pageTexts, { includeTextPages: hasTextPages });
+        const scanned = await analyzeScannedPdf(pdf, pageTexts, { includeTextPages: true });
         const existingPositions = new Set(fields.map((field) => `${field.pageIndex}:${Math.round(field.x)}:${Math.round(field.y)}`));
         const uniqueScanned = scanned.fields.filter((field) => !existingPositions.has(`${field.pageIndex}:${Math.round(field.x)}:${Math.round(field.y)}`));
         fields = [...fields, ...uniqueScanned].slice(0, 80);
         skippedOcrPages = scanned.skippedPages;
+        layoutPagesAnalyzed = scanned.analyzedPages;
         scannedPdfText = scanned.text;
       } catch (error) {
         scannedPdfError = true;
@@ -621,8 +645,18 @@ export async function analyzeImportedTemplate({ fileName, data } = {}) {
     if (scannedPdfError) warnings.push('스캔 PDF OCR을 실행하지 못했습니다. PDF가 선명한지 확인한 뒤 다시 분석하세요.');
     if (fields.some((field) => field.type === 'pdf-ocr')) warnings.push('OCR로 표의 빈 입력 칸을 추정했습니다. 작성본은 원본과 대조해 확인하세요.');
     if (skippedOcrPages) warnings.push(`문서가 길어 OCR은 최대 20쪽까지만 분석했습니다. 나머지 ${skippedOcrPages}쪽은 입력 칸 분석에서 제외됐습니다.`);
+    const inferredCount = fields.filter((field) => field.confidence === 'inferred').length;
+    const coverage = {
+      pagesTotal: pdfDocument.getPageCount(),
+      pagesWithNativeTextAnalyzed: pageTexts.filter((text) => text.trim()).length,
+      pagesWithLayoutAnalyzed: layoutPagesAnalyzed,
+      layoutScanTruncated: skippedOcrPages > 0,
+      fieldsBySource: Object.fromEntries(['pdf-widget', 'pdf-static', 'pdf-ocr'].map((type) => [type, fields.filter((field) => field.type === type).length])),
+      inferredCount,
+      reviewRequired: !fields.length || inferredCount > 0 || skippedOcrPages > 0 || scannedPdfError || warnings.length > 0,
+    };
     if (!fields.length) warnings.push('PDF에서 입력 필드를 찾지 못했습니다. 직접 입력할 수 있는 PDF 텍스트 필드나 선명한 표 양식인지 확인하세요.');
-    return { format: 'pdf', fileName: path.basename(fileName), size: buffer.length, pages: pdfDocument.getPageCount(), fields, fieldCount: fields.length, ready: fields.length > 0, warnings, guidance: 'PDF 입력 필드·밑줄·스캔 표의 빈 칸을 찾아 로컬 양식함에 등록합니다.', sourceFormat: 'pdf', outputFormat: 'pdf', outputData: buffer, extractedText: [pageTexts.join('\n'), scannedPdfText].filter(Boolean).join('\n') };
+    return { format: 'pdf', fileName: path.basename(fileName), size: buffer.length, pages: pdfDocument.getPageCount(), fields, fieldCount: fields.length, ready: fields.length > 0, coverage, warnings, guidance: 'PDF 입력 필드·밑줄·스캔 표의 빈 칸을 찾아 로컬 양식함에 등록합니다.', sourceFormat: 'pdf', outputFormat: 'pdf', outputData: buffer, extractedText: [pageTexts.join('\n'), scannedPdfText].filter(Boolean).join('\n') };
   }
   throw new Error('template_format_unsupported');
 }

@@ -58,6 +58,21 @@ async function pdfFormBuffer() {
   return Buffer.from(await document.save());
 }
 
+async function pdfTextAndTableBuffer() {
+  const document = await PDFDocument.create();
+  const page = document.addPage([500, 500]);
+  page.drawText('Applicant: ________', { x: 24, y: 450 });
+  page.drawText('Phone: ________', { x: 24, y: 425 });
+  page.drawText('Address: ________', { x: 24, y: 400 });
+  page.drawLine({ start: { x: 40, y: 320 }, end: { x: 460, y: 320 }, thickness: 1 });
+  page.drawLine({ start: { x: 40, y: 280 }, end: { x: 460, y: 280 }, thickness: 1 });
+  page.drawLine({ start: { x: 40, y: 320 }, end: { x: 40, y: 280 }, thickness: 1 });
+  page.drawLine({ start: { x: 140, y: 320 }, end: { x: 140, y: 280 }, thickness: 1 });
+  page.drawLine({ start: { x: 460, y: 320 }, end: { x: 460, y: 280 }, thickness: 1 });
+  page.drawText('Name', { x: 55, y: 295 });
+  return Buffer.from(await document.save());
+}
+
 async function scannedPdfFormBuffer() {
   const document = await PDFDocument.create();
   const page = document.addPage([595, 842]);
@@ -146,7 +161,7 @@ test('HWPX 데모 양식을 기관별 양식함에 등록하고 다시 불러와
   await page.locator('#formUpload').setInputFiles({ name: '상담신청서.hwpx', mimeType: 'application/haansofthwp', buffer: await hwpxBlankFormBuffer() });
   await page.locator('#formAnalyze').click();
   await expect(page.locator('#formAnalysis')).toContainText('이름');
-  await expect(page.locator('#formAnalysis')).toContainText('문서 모양으로 추정');
+  await expect(page.locator('#formAnalysis')).toContainText('문서 구조에서 추정');
   await page.locator('#formSave').click();
   await expect(page.locator('.form-library-group')).toContainText('다위복지관');
   await expect(page.locator('#formFillPanel')).toBeVisible();
@@ -204,6 +219,8 @@ test('공개 사회복지관 사례 의뢰서 HWP에서 표 입력란을 추출�
   expect(response.ok(), `Public HWP analysis returned ${response.status()}: ${JSON.stringify(analysis)}`).toBe(true);
   const fields = analysis.analysis.fields.filter((field) => field.type === 'hwp-structured');
   expect(fields.length, `Expected structured fields from the real HWP table, got ${JSON.stringify(analysis.analysis.fields)}`).toBeGreaterThanOrEqual(35);
+  expect(analysis.analysis.coverage.structuredCandidates).toBeGreaterThanOrEqual(fields.length);
+  expect(analysis.analysis.coverage.structuredWriteTargetsVerified).toBeGreaterThanOrEqual(35);
   expect(fields.some((field) => field.label.includes('성 명'))).toBe(true);
   expect(fields.some((field) => field.label.includes('담당자 의견'))).toBe(true);
   expect(fields.some((field) => field.label === '성명 (2번째 행)')).toBe(true);
@@ -211,6 +228,7 @@ test('공개 사회복지관 사례 의뢰서 HWP에서 표 입력란을 추출�
 
   await page.locator('#formSave').click();
   await expect(page.locator('#formFillPanel')).toBeVisible({ timeout: 60_000 });
+  await expect(page.locator('#formAnalysis')).toContainText('쓰기 위치 확인');
   const values = fields.map((field, index) => `HWP검증${index + 1}`);
   for (const [index, field] of fields.entries()) await page.locator(`[data-form-field="${field.key}"]`).fill(values[index]);
 
@@ -311,6 +329,23 @@ test('PDF 데모 양식에서 입력 필드와 밑줄을 찾아 기관 양식함
   expect(countDarkPixels(widgetField), 'PDF widget value should be visible inside its detected box').toBeGreaterThan(2);
   expect(countDarkPixels(staticField, { staticField: true }), 'PDF static value should be visible over the detected underline').toBeGreaterThan(2);
   await renderedPdf.destroy();
+});
+
+test('기존 PDF 항목이 세 개 이상이어도 표 안의 추가 빈 칸을 계속 분석한다', async ({ page }) => {
+  await page.goto('/');
+  await page.locator('.tool-card[data-tool="institution-forms"]').click();
+  await page.locator('#formInstitution').fill('표 검사 기관');
+  await page.locator('#formUpload').setInputFiles({ name: '텍스트와표.pdf', mimeType: 'application/pdf', buffer: await pdfTextAndTableBuffer() });
+  const analysisResponse = page.waitForResponse((response) => response.url().includes('/api/document-templates/analyze'));
+  await page.locator('#formAnalyze').click();
+  const response = await analysisResponse;
+  const analysis = await response.json();
+  expect(response.ok(), `PDF analysis returned ${response.status()}: ${JSON.stringify(analysis)}`).toBe(true);
+  expect(analysis.analysis.coverage).toMatchObject({ pagesTotal: 1, pagesWithLayoutAnalyzed: 1, layoutScanTruncated: false });
+  expect(analysis.analysis.coverage.fieldsBySource['pdf-static']).toBeGreaterThanOrEqual(3);
+  expect(analysis.analysis.fields.some((field) => field.type === 'pdf-ocr' && field.label === 'Name')).toBe(true);
+  await expect(page.locator('#formAnalysis')).toContainText('표/OCR 추정 1개');
+  await expect(page.locator('#formAnalysis')).toContainText('등록 가능 · 검토 필요');
 });
 
 test('스캔 PDF 표의 이름 칸을 OCR로 찾아 입력한 뒤 해당 칸 안에 작성한다', async ({ page }) => {
