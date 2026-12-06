@@ -33,6 +33,7 @@
     "docx": "^9.15.2",
     "electron-updater": "^6.8.11",
     "jszip": "^3.10.2",
+    "kordoc": "4.25.50",
     "pdf-lib": "^1.17.1",
     "pdfjs-dist": "^5.4.624",
     "tesseract.js": "^7.0.0"

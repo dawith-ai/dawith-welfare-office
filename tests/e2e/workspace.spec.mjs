@@ -190,6 +190,39 @@ test('HWP 데모 양식은 HWPX로 변환해 등록하고 작성한다', async (
   result.free();
 });
 
+test('공개 사회복지관 사례 의뢰서 HWP에서 표 입력란을 추출해 작성한다', async ({ page }) => {
+  test.setTimeout(120_000);
+  const sourceHwp = await readFile(new URL('../fixtures/public-forms/sunhak-case-referral.hwp', import.meta.url));
+  await page.goto('/');
+  await page.locator('.tool-card[data-tool="institution-forms"]').click();
+  await page.locator('#formInstitution').fill('선학종합사회복지관');
+  await page.locator('#formUpload').setInputFiles({ name: '선학-사례의뢰서.hwp', mimeType: 'application/haansofthwp', buffer: sourceHwp });
+  const analysisResponse = page.waitForResponse((response) => response.url().includes('/api/document-templates/analyze'));
+  await page.locator('#formAnalyze').click();
+  const response = await analysisResponse;
+  const analysis = await response.json();
+  expect(response.ok(), `Public HWP analysis returned ${response.status()}: ${JSON.stringify(analysis)}`).toBe(true);
+  const fields = analysis.analysis.fields.filter((field) => field.type === 'hwp-structured');
+  expect(fields.length, `Expected structured fields from the real HWP table, got ${JSON.stringify(analysis.analysis.fields)}`).toBeGreaterThanOrEqual(15);
+  expect(fields.some((field) => field.label.includes('성 명'))).toBe(true);
+  expect(fields.some((field) => field.label.includes('담당자 의견'))).toBe(true);
+
+  await page.locator('#formSave').click();
+  await expect(page.locator('#formFillPanel')).toBeVisible({ timeout: 60_000 });
+  const values = fields.map((field, index) => `HWP검증${index + 1}`);
+  for (const [index, field] of fields.entries()) await page.locator(`[data-form-field="${field.key}"]`).fill(values[index]);
+
+  const downloadPromise = page.waitForEvent('download');
+  await page.locator('#formRender').click();
+  const download = await downloadPromise;
+  expect(download.suggestedFilename()).toBe('선학-사례의뢰서_작성본.hwpx');
+  const outputBytes = await readFile(await download.path());
+  const { parse } = await import('kordoc');
+  const output = await parse(outputBytes, { ocr: false });
+  expect(output.success).toBe(true);
+  for (const value of values) expect(output.markdown).toContain(value);
+});
+
 test('기관 양식함은 모바일 폭에서도 가로로 넘치지 않는다', async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto('/?tool=institution-forms');

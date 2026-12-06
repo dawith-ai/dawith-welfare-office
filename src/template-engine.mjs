@@ -149,6 +149,13 @@ async function renderHwpx(data, fields) {
 }
 
 let rhwpReady;
+let kordocApiPromise;
+
+async function kordocApi() {
+  kordocApiPromise ||= import('kordoc');
+  return kordocApiPromise;
+}
+
 async function readHwpText(data) {
   const module = await import('../public/vendor/rhwp/rhwp.js');
   rhwpReady ||= module.default({ module_or_path: fs.readFileSync(new URL('../public/vendor/rhwp/rhwp_bg.wasm', import.meta.url)) });
@@ -182,6 +189,68 @@ function tagFields(analysis) {
 function combineFields(tagged, inferred) {
   const labels = new Set(tagged.map((field) => field.label));
   return [...tagged, ...inferred.filter((field) => !labels.has(field.label))].slice(0, 80).map((field, index) => ({ ...field, order: index + 1 }));
+}
+
+function kordocFormFields(schema) {
+  return (schema?.fields || []).map((field, index) => ({
+    key: `hwp_form_${index + 1}`,
+    label: String(field.label || `입력 항목 ${index + 1}`).trim(),
+    matchLabel: String(field.label || `입력 항목 ${index + 1}`).trim(),
+    placeholder: `표 ${Number(field.row || 0) + 1}행 ${Number(field.col || 0) + 1}열`,
+    type: 'hwp-structured',
+    fieldType: field.type || 'text',
+    required: Boolean(field.required),
+    confidence: Number(schema.confidence || 0),
+    order: index + 1,
+  }));
+}
+
+function normalizeFormLabel(value) {
+  return String(value || '').normalize('NFKC').toLocaleLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
+}
+
+function valuesByFormLabel(definitions, valueFor) {
+  const values = {};
+  for (const [index, definition] of definitions.entries()) {
+    const label = definition.matchLabel || definition.label;
+    const key = normalizeFormLabel(label);
+    if (!key) continue;
+    const value = valueFor(definition, index);
+    if (Object.hasOwn(values, key)) values[key] = Array.isArray(values[key]) ? [...values[key], value] : [values[key], value];
+    else values[key] = value;
+  }
+  return values;
+}
+
+async function makeWritableKordocFields(data, fields) {
+  if (!fields.length) return { fields, unplaced: 0 };
+  const markers = new Map(fields.map((field, index) => [field.key, `DAWITH_FIELD_${index + 1}_PLACEHOLDER`]));
+  const values = valuesByFormLabel(fields, (field) => markers.get(field.key));
+  const { fillForm } = await kordocApi();
+  const probe = await fillForm(Buffer.from(data), values, 'hwpx-preserve');
+  const targetByMarker = new Map((probe.fill?.filled || []).map((field) => [field.value, field.target]).filter(([marker, target]) => markersHasValue(markers, marker) && target));
+  const writable = fields.filter((field) => targetByMarker.has(markers.get(field.key)));
+  const byTarget = new Map();
+  for (const field of writable) {
+    const target = targetByMarker.get(markers.get(field.key));
+    const targetKey = `${target.table}:${target.row}:${target.col}`;
+    if (!byTarget.has(targetKey)) byTarget.set(targetKey, []);
+    byTarget.get(targetKey).push(field);
+  }
+  const collapsed = [];
+  for (const group of byTarget.values()) {
+    const first = group[0];
+    if (group.length > 1) {
+      const detail = group.slice(1).map((field) => field.label.replace(/[()（）:：]/g, '').trim()).filter(Boolean);
+      collapsed.push({ ...first, label: [...new Set([first.label, ...detail])].join(' · ') });
+    } else collapsed.push(first);
+  }
+  return { fields: collapsed, unplaced: fields.length - writable.length };
+}
+
+function markersHasValue(markers, value) {
+  for (const marker of markers.values()) if (marker === value) return true;
+  return false;
 }
 
 function estimatePdfTextWidth(text, fontSize) {
@@ -382,12 +451,51 @@ export async function analyzeImportedTemplate({ fileName, data } = {}) {
     return { ...analysis, fields: tagFields(analysis), sourceFormat: 'docx', outputFormat: 'docx', outputData: buffer, extractedText: '' };
   }
   if (format === '.hwp' || format === '.hwpx') {
-    const { text, pages } = await readHwpText(buffer);
     const normalizedName = format === '.hwp' ? `${path.basename(fileName, format)}.hwpx` : path.basename(fileName);
-    const outputData = format === '.hwp' ? Buffer.from(await convertHwpToHwpx(buffer)) : buffer;
+    let outputData = buffer;
+    let conversionWarnings = [];
+    if (format === '.hwp') {
+      try {
+        const { convertToHwpx } = await kordocApi();
+        const converted = await convertToHwpx(buffer, { engine: 'kordoc' });
+        outputData = Buffer.from(converted.data);
+        conversionWarnings = converted.warnings || [];
+      } catch {
+        outputData = Buffer.from(await convertHwpToHwpx(buffer));
+        conversionWarnings = ['고급 변환 엔진을 사용할 수 없어 기본 HWP 변환기로 열었습니다.'];
+      }
+    }
     const xmlAnalysis = await analyzeTemplate({ fileName: normalizedName, data: outputData });
-    const fields = combineFields(tagFields(xmlAnalysis), inferredBlankFields(text, 'hwp'));
-    return { format: 'hwpx', fileName: normalizedName, size: buffer.length, pages, fields, fieldCount: fields.length, ready: fields.length > 0, warnings: fields.length ? [] : ['양식에서 표식이나 입력란을 찾지 못했습니다. 파일은 저장할 수 있고, 사용 전 입력 위치를 확인해야 합니다.'], guidance: '한글 양식에서 표식 또는 밑줄 입력란을 찾아 로컬 양식함에 등록합니다.', sourceFormat: format.slice(1), outputFormat: 'hwpx', outputData, extractedText: text };
+    let parsedText = '';
+    let parsedPages = 0;
+    let structuredFields = [];
+    let unplacedFields = 0;
+    let parserWarning = '';
+    try {
+      const { parse, extractFormSchema } = await kordocApi();
+      const parsed = await parse(outputData, { ocr: false });
+      if (parsed.success) {
+        parsedText = parsed.markdown || '';
+        parsedPages = Number(parsed.pageCount || 0);
+        const candidates = kordocFormFields(extractFormSchema(parsed.blocks));
+        const writable = await makeWritableKordocFields(outputData, candidates);
+        structuredFields = writable.fields;
+        unplacedFields = writable.unplaced;
+        parserWarning = (parsed.warnings || []).map((warning) => warning.message).filter(Boolean).join(' ');
+      } else parserWarning = parsed.message || '고급 문서 분석기가 양식 구조를 읽지 못했습니다.';
+    } catch {
+      parserWarning = '고급 문서 분석기를 실행하지 못해 기본 입력란 분석으로 전환했습니다.';
+    }
+    if (!parsedText) {
+      try { parsedText = (await readHwpText(outputData)).text; } catch { /* Keep the extracted tag fields. */ }
+    }
+    const fields = combineFields(tagFields(xmlAnalysis), [...structuredFields, ...inferredBlankFields(parsedText, 'hwp')]);
+    const warnings = [...conversionWarnings];
+    if (parserWarning) warnings.push(parserWarning);
+    if (structuredFields.length) warnings.push('표 구조에서 입력 후보를 찾았습니다. 동의 문구·선택 항목이 포함될 수 있으므로 입력란을 확인한 뒤 사용하세요.');
+    if (unplacedFields) warnings.push(`${unplacedFields}개 후보는 원본 표의 쓰기 위치를 안전하게 연결하지 못해 자동 입력 목록에서 뺐습니다.`);
+    if (!fields.length) warnings.push('양식에서 표식이나 입력란을 찾지 못했습니다. 원본에 입력 위치를 추가하거나 다른 형식으로 변환해 보세요.');
+    return { format: 'hwpx', fileName: normalizedName, size: buffer.length, pages: parsedPages || (format === '.hwp' ? 0 : undefined), fields, fieldCount: fields.length, ready: fields.length > 0, warnings, guidance: '한글 표·문단 구조와 입력 표식을 분석해 로컬 양식함에 등록합니다.', sourceFormat: format.slice(1), outputFormat: 'hwpx', outputData, extractedText: parsedText };
   }
   if (format === '.pdf') {
     const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
@@ -506,7 +614,27 @@ export async function renderImportedTemplate({ fileName, data, fields = {}, defi
   }
   const normalizedName = format === '.hwp' ? `${path.basename(fileName, format)}.hwpx` : fileName;
   const normalizedData = format === '.hwp' ? Buffer.from(await convertHwpToHwpx(validateData(data))) : validateData(data);
-  return renderHwpx(normalizedData, replacements);
+  let output = await renderHwpx(normalizedData, replacements);
+  const formDefinitions = definitions.filter((definition) => definition.type === 'hwp-structured');
+  if (formDefinitions.length) {
+    const valuesByLabel = {};
+    for (const definition of formDefinitions) {
+      const value = String(fields[definition.key] ?? '');
+      if (!value) continue;
+      const label = definition.matchLabel || definition.label;
+      const key = normalizeFormLabel(label);
+      if (Object.hasOwn(valuesByLabel, key)) {
+        valuesByLabel[key] = Array.isArray(valuesByLabel[key]) ? [...valuesByLabel[key], value] : [valuesByLabel[key], value];
+      } else valuesByLabel[key] = value;
+    }
+    if (Object.keys(valuesByLabel).length) {
+      const { fillForm } = await kordocApi();
+      const result = await fillForm(Buffer.from(output), valuesByLabel, 'hwpx-preserve');
+      if (result.fill?.unmatched?.length) throw new Error('template_fill_incomplete');
+      output = Buffer.from(result.output);
+    }
+  }
+  return output;
 }
 
 export async function renderTemplate({ fileName, data, fields = {} } = {}) {
