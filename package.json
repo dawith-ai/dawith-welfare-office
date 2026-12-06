@@ -11,7 +11,7 @@
   "scripts": {
     "start": "node server.mjs",
     "test": "node --test",
-    "check": "node --check server.mjs && node --check src/processing.mjs && node --check src/storage.mjs && node --check src/capabilities.mjs && node --check src/documents.mjs && node --check src/document-export.mjs && node --check src/template-engine.mjs && node --check src/transcription.mjs && node --check src/record-summary.mjs && node --check src/record-templates.mjs && node --check public/app.js && node --check public/toolbox.js && node --check desktop/main.mjs",
+    "check": "node --check server.mjs && node --check src/processing.mjs && node --check src/storage.mjs && node --check src/capabilities.mjs && node --check src/documents.mjs && node --check src/document-export.mjs && node --check src/template-engine.mjs && node --check src/transcription.mjs && node --check src/record-summary.mjs && node --check src/record-templates.mjs && node --check public/app.js && node --check public/toolbox.js && node --check desktop/main.mjs && node --check desktop/bootstrap.mjs",
     "test:e2e": "playwright test",
     "test:forms-site": "node tests/forms-site-smoke.mjs",
     "legal:build": "node scripts/build-legal-pages.mjs",
@@ -26,7 +26,7 @@
     "dist:win:electron": "npm run dist:win:setup && npm run dist:win:portable",
     "release": "node scripts/release.mjs"
   },
-  "main": "desktop/main.mjs",
+  "main": "desktop/bootstrap.mjs",
   "dependencies": {
     "docx": "^9.15.2",
     "electron-updater": "^6.8.11",
@@ -49,6 +49,7 @@
     ],
     "files": [
       "desktop/main.mjs",
+      "desktop/bootstrap.mjs",
       "desktop/updater.mjs",
       "desktop/version.mjs",
       "server.mjs",
