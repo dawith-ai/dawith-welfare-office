@@ -99,6 +99,9 @@ jobs:
             do {
               if ($process.HasExited) {
                 if (Test-Path $logFile) { Get-Content $logFile }
+                if (Test-Path $traceFile) { Get-Content $traceFile }
+                Get-ChildItem $userDataDir -Recurse -Filter 'startup-error.log' -ErrorAction SilentlyContinue | ForEach-Object { Get-Content $_.FullName }
+                Get-CimInstance Win32_Process | Where-Object { $_.Name -eq 'Dawith Welfare Office.exe' } | Select-Object ProcessId, ParentProcessId, CommandLine | Format-List | Out-String | Write-Host
                 throw "Installed app exited with code $($process.ExitCode)"
               }
               $processTree = @(Get-CimInstance Win32_Process | Where-Object { $_.ProcessId -eq $process.Id -or $_.ParentProcessId -eq $process.Id })
