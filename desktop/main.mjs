@@ -1,10 +1,20 @@
 import { app, BrowserWindow, shell } from 'electron';
+import { appendFileSync, mkdirSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { startDesktopServer } from '../server.mjs';
 import { createUpdater } from './updater.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
+const startupTracePath = process.env.DAWITH_STARTUP_TRACE_FILE;
+const traceStartup = (message) => {
+  if (!startupTracePath) return;
+  try {
+    mkdirSync(path.dirname(startupTracePath), { recursive: true });
+    appendFileSync(startupTracePath, `${new Date().toISOString()} ${message}\n`, 'utf8');
+  } catch { /* test-only diagnostics must not affect app startup */ }
+};
+traceStartup('main-loaded');
 let mainWindow;
 let localRuntime;
 let shuttingDown = false;
@@ -41,6 +51,7 @@ async function createWindow(url) {
 }
 
 const hasSingleInstanceLock = app.requestSingleInstanceLock();
+traceStartup(`single-instance-lock=${hasSingleInstanceLock}`);
 
 if (!hasSingleInstanceLock) {
   app.quit();
@@ -54,11 +65,16 @@ if (!hasSingleInstanceLock) {
 }
 
 app.whenReady().then(async () => {
+  traceStartup('app-ready');
   if (!hasSingleInstanceLock) return;
   try {
+    traceStartup('server-starting');
     localRuntime = await startDesktopServer({ host: '127.0.0.1', dataDir: path.join(app.getPath('userData'), 'data'), updater: createUpdater({ app }) });
+    traceStartup(`server-started=${localRuntime.url}`);
     await createWindow(`${localRuntime.url}/?desktop=1`);
+    traceStartup('window-created');
   } catch (error) {
+    traceStartup(`startup-error=${error?.stack ?? error}`);
     console.error('Dawith Welfare Office failed to start:', error);
     try {
       const startupLog = path.join(app.getPath('userData'), 'startup-error.log');
@@ -79,6 +95,7 @@ app.on('window-all-closed', () => {
 });
 
 app.on('before-quit', () => {
+  traceStartup('before-quit');
   if (shuttingDown) return;
   shuttingDown = true;
   localRuntime?.server.close();
