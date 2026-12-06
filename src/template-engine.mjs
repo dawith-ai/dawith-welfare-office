@@ -405,6 +405,7 @@ export async function analyzeImportedTemplate({ fileName, data } = {}) {
       }
     }
     let scannedPdfText = '';
+    let scannedPdfError = false;
     let fields = [...widgets, ...staticFields].slice(0, 80);
     if (pageTexts.some((text) => !text.trim())) {
       try {
@@ -412,6 +413,7 @@ export async function analyzeImportedTemplate({ fileName, data } = {}) {
         fields = [...fields, ...scanned.fields].slice(0, 80);
         scannedPdfText = scanned.text;
       } catch (error) {
+        scannedPdfError = true;
         if (process.env.NODE_ENV === 'test') console.error('Scanned PDF OCR failed:', error?.stack || error);
       }
     }
@@ -419,6 +421,7 @@ export async function analyzeImportedTemplate({ fileName, data } = {}) {
     fields = fields.map((field, index) => ({ ...field, order: index + 1 }));
     const warnings = [];
     if (pdfFields.length > widgets.length) warnings.push('체크박스·선택 목록이나 위치를 확인할 수 없는 PDF 폼 항목은 자동 작성 대상에서 제외했습니다.');
+    if (scannedPdfError) warnings.push('스캔 PDF OCR을 실행하지 못했습니다. PDF가 선명한지 확인한 뒤 다시 분석하세요.');
     if (fields.some((field) => field.type === 'pdf-ocr')) warnings.push('OCR로 표의 빈 입력 칸을 추정했습니다. 작성본은 원본과 대조해 확인하세요.');
     if (!fields.length) warnings.push('PDF에서 입력 필드를 찾지 못했습니다. 직접 입력할 수 있는 PDF 텍스트 필드나 선명한 표 양식인지 확인하세요.');
     return { format: 'pdf', fileName: path.basename(fileName), size: buffer.length, pages: pdfDocument.getPageCount(), fields, fieldCount: fields.length, ready: fields.length > 0, warnings, guidance: 'PDF 입력 필드·밑줄·스캔 표의 빈 칸을 찾아 로컬 양식함에 등록합니다.', sourceFormat: 'pdf', outputFormat: 'pdf', outputData: buffer, extractedText: [pageTexts.join('\n'), scannedPdfText].filter(Boolean).join('\n') };

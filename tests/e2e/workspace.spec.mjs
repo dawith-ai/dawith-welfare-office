@@ -59,34 +59,10 @@ async function pdfFormBuffer() {
 }
 
 async function scannedPdfFormBuffer() {
-  const { createCanvas } = await import('@napi-rs/canvas');
-  const canvas = createCanvas(1190, 1684);
-  const context = canvas.getContext('2d');
-  context.fillStyle = '#fff';
-  context.fillRect(0, 0, canvas.width, canvas.height);
-  context.fillStyle = '#111';
-  context.strokeStyle = '#111';
-  context.lineWidth = 2;
-  context.font = 'bold 34px sans-serif';
-  context.fillText('복지서비스 신청서', 110, 190);
-  context.font = '28px sans-serif';
-  const left = 110;
-  const labelEdge = 430;
-  const right = 1080;
-  const top = 300;
-  const middle = 410;
-  const bottom = 520;
-  for (const y of [top, middle, bottom]) {
-    context.beginPath(); context.moveTo(left, y); context.lineTo(right, y); context.stroke();
-  }
-  for (const x of [left, labelEdge, right]) {
-    context.beginPath(); context.moveTo(x, top); context.lineTo(x, bottom); context.stroke();
-  }
-  context.fillText('이름', 220, 370);
-  context.fillText('연락처', 200, 480);
   const document = await PDFDocument.create();
   const page = document.addPage([595, 842]);
-  const image = await document.embedPng(canvas.toBuffer('image/png'));
+  const imageBytes = await readFile(new URL('../fixtures/scanned-welfare-form.png', import.meta.url));
+  const image = await document.embedPng(imageBytes);
   page.drawImage(image, { x: 0, y: 0, width: 595, height: 842 });
   return Buffer.from(await document.save());
 }
