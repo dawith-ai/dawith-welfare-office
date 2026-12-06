@@ -93,8 +93,12 @@ test('HWPX 데모 양식을 기관별 양식함에 등록하고 다시 불러와
   rhwpReady ||= module.default({ module_or_path: await readFile(new URL('../../public/vendor/rhwp/rhwp_bg.wasm', import.meta.url)) });
   await rhwpReady;
   const document = new module.HwpDocument(new Uint8Array(await readFile(await download.path())));
-  expect(document.getTextFileUnicode()).toContain('홍길동');
-  expect(document.getTextFileUnicode()).toContain('다위복지관');
+  const writtenText = document.getTextFileUnicode();
+  expect(writtenText).toContain('기관명: 다위복지관');
+  expect(writtenText).toContain('담당자: 김담당');
+  expect(writtenText).toContain('이름: 홍길동');
+  expect(writtenText.indexOf('기관명: 다위복지관')).toBeLessThan(writtenText.indexOf('담당자: 김담당'));
+  expect(writtenText.indexOf('담당자: 김담당')).toBeLessThan(writtenText.indexOf('이름: 홍길동'));
   document.free();
 });
 
@@ -114,7 +118,7 @@ test('HWP 데모 양식은 HWPX로 변환해 등록하고 작성한다', async (
   expect(download.suggestedFilename()).toBe('신청서_작성본.hwpx');
   const module = await import('../../public/vendor/rhwp/rhwp.js');
   const result = new module.HwpDocument(new Uint8Array(await readFile(await download.path())));
-  expect(result.getTextFileUnicode()).toContain('홍길동');
+  expect(result.getTextFileUnicode()).toContain('이름: 홍길동');
   result.free();
 });
 
@@ -129,7 +133,8 @@ test('PDF 데모 양식에서 입력 필드와 밑줄을 찾아 기관 양식함
   await page.goto('/');
   await page.locator('.tool-card[data-tool="institution-forms"]').click();
   await page.locator('#formInstitution').fill('테스트 기관');
-  await page.locator('#formUpload').setInputFiles({ name: '지원서.pdf', mimeType: 'application/pdf', buffer: await pdfFormBuffer() });
+  const sourcePdf = await pdfFormBuffer();
+  await page.locator('#formUpload').setInputFiles({ name: '지원서.pdf', mimeType: 'application/pdf', buffer: sourcePdf });
   const analysisResponse = page.waitForResponse((response) => response.url().includes('/api/document-templates/analyze'));
   await page.locator('#formAnalyze').click();
   const response = await analysisResponse;
@@ -147,15 +152,54 @@ test('PDF 데모 양식에서 입력 필드와 밑줄을 찾아 기관 양식함
   await page.locator('[data-form-field="person_name"]').fill('홍길동');
   await page.locator('[data-form-field^="pdf_"]').fill('김복지');
   await expect(page.locator('[data-form-field="consent"]')).toHaveCount(0);
+  const renderRequestPromise = page.waitForRequest((request) => request.url().includes('/api/document-templates/') && request.url().endsWith('/render'));
   const downloadPromise = page.waitForEvent('download');
   await page.locator('#formRender').click();
   const download = await downloadPromise;
+  const renderRequest = await renderRequestPromise;
   expect(download.suggestedFilename()).toBe('지원서_작성본.pdf');
-  const output = await PDFDocument.load(await readFile(await download.path()));
+  const renderPayload = renderRequest.postDataJSON();
+  expect(renderPayload.fields.person_name).toBe('홍길동');
+  expect(renderPayload.fields[staticField.key]).toBe('김복지');
+  expect(renderPayload.textImages.person_name).toMatch(/^iVBOR/);
+  expect(renderPayload.textImages[staticField.key]).toMatch(/^iVBOR/);
+
+  const outputBytes = await readFile(await download.path());
+  const output = await PDFDocument.load(outputBytes);
   expect(output.getPageCount()).toBe(1);
   const outputFields = output.getForm().getFields();
   expect(outputFields.map((field) => field.getName())).toEqual(['person_name', 'consent']);
   expect(outputFields.find((field) => field.getName() === 'person_name').acroField.getWidgets()[0].hasFlag(2)).toBe(true);
+
+  // Render the downloaded PDF and verify that both entered values produced ink
+  // inside their detected form rectangles (rather than only creating a file).
+  const { createCanvas } = await import('@napi-rs/canvas');
+  const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
+  const renderedPdf = await pdfjs.getDocument({ data: new Uint8Array(outputBytes), useWorkerFetch: false, isEvalSupported: false, disableFontFace: true }).promise;
+  const renderedPage = await renderedPdf.getPage(1);
+  const scale = 2;
+  const viewport = renderedPage.getViewport({ scale });
+  const canvas = createCanvas(viewport.width, viewport.height);
+  await renderedPage.render({ canvasContext: canvas.getContext('2d'), viewport }).promise;
+  const pixels = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data;
+  const countDarkPixels = (field, { inset = 2, staticField = false } = {}) => {
+    const height = Number(field.height || field.fontSize * 1.4 || 14);
+    const y = Number(field.y || 0) - (staticField ? height * 0.62 : 0);
+    const left = Math.max(0, Math.floor((field.x + inset) * scale));
+    const right = Math.min(canvas.width, Math.ceil((field.x + field.width - inset) * scale));
+    const top = Math.max(0, Math.floor(viewport.height - (y + height - inset) * scale));
+    const bottom = Math.min(canvas.height, Math.ceil(viewport.height - (y + inset) * scale));
+    let count = 0;
+    for (let y = top; y < bottom; y += 1) for (let x = left; x < right; x += 1) {
+      const offset = (y * canvas.width + x) * 4;
+      if (pixels[offset] < 80 && pixels[offset + 1] < 80 && pixels[offset + 2] < 80) count += 1;
+    }
+    return count;
+  };
+  const widgetField = analysis.analysis.fields.find((field) => field.key === 'person_name');
+  expect(countDarkPixels(widgetField), 'PDF widget value should be visible inside its detected box').toBeGreaterThan(2);
+  expect(countDarkPixels(staticField, { staticField: true }), 'PDF static value should be visible over the detected underline').toBeGreaterThan(2);
+  await renderedPdf.destroy();
 });
 
 test('왼쪽 분류를 누르면 머리말과 도구 목록이 함께 바뀐다', async ({ page }) => {
