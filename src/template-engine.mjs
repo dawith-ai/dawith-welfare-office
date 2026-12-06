@@ -7,7 +7,7 @@ import { PDFDocument, rgb } from 'pdf-lib';
 
 const MAX_TEMPLATE_BYTES = 25 * 1024 * 1024;
 const SUPPORTED_EXTENSIONS = new Set(['.docx', '.hwpx']);
-const standardFontDataPath = `${path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../node_modules/pdfjs-dist/standard_fonts')}${path.sep}`;
+const standardFontDataPath = `${path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../node_modules/pdfjs-dist/standard_fonts').replaceAll('\\', '/')}/`;
 const labelHints = [
   [/기관|organization/i, '기관명'],
   [/사업명|program|business/i, '사업명'],
