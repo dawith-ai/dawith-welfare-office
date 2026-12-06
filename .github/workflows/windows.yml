@@ -84,18 +84,30 @@ jobs:
           if ($install.ExitCode -ne 0) { throw "NSIS installer failed with code $($install.ExitCode)" }
           $installedApp = Join-Path $installDir 'Dawith Welfare Office.exe'
           if (-not (Test-Path $installedApp)) { throw "Installed app not found: $installedApp" }
-          $userDataDir = Join-Path $env:RUNNER_TEMP 'dawith-welfare-office-installed-data'
+          $userDataDir = Join-Path $env:RUNNER_TEMP 'dawith-welfare-office-installed-appdata'
+          New-Item -ItemType Directory -Force -Path $userDataDir | Out-Null
+          $previousAppData = $env:APPDATA
+          $env:APPDATA = $userDataDir
           $logFile = Join-Path $env:RUNNER_TEMP 'dawith-welfare-office-installed.log'
           $process = Start-Process -FilePath $installedApp -ArgumentList @('--disable-gpu', "--user-data-dir=$userDataDir", '--enable-logging=file', "--log-file=$logFile") -PassThru
           try {
-            Start-Sleep -Seconds 8
-            if ($process.HasExited) {
+            $deadline = (Get-Date).AddSeconds(20)
+            $listener = $null
+            do {
+              if ($process.HasExited) {
+                if (Test-Path $logFile) { Get-Content $logFile }
+                throw "Installed app exited with code $($process.ExitCode)"
+              }
+              $processTree = @(Get-CimInstance Win32_Process | Where-Object { $_.ProcessId -eq $process.Id -or $_.ParentProcessId -eq $process.Id })
+              $processIds = @($process.Id) + @($processTree | Select-Object -ExpandProperty ProcessId)
+              $listener = Get-NetTCPConnection -State Listen -ErrorAction SilentlyContinue | Where-Object { ($processIds -contains $_.OwningProcess) -and ($_.LocalAddress -in @('127.0.0.1', '::1')) }
+              if (-not $listener) { Start-Sleep -Milliseconds 500 }
+            } while (-not $listener -and (Get-Date) -lt $deadline)
+            if (-not $listener) {
               if (Test-Path $logFile) { Get-Content $logFile }
-              throw "Installed app exited with code $($process.ExitCode)"
+              Get-CimInstance Win32_Process | Where-Object { $_.Name -eq 'Dawith Welfare Office.exe' } | Select-Object ProcessId, ParentProcessId, CommandLine | Format-List | Out-String | Write-Host
+              Get-ChildItem $userDataDir -Recurse -Filter 'startup-error.log' -ErrorAction SilentlyContinue | ForEach-Object { Get-Content $_.FullName }
             }
-            $processTree = @(Get-CimInstance Win32_Process | Where-Object { $_.ProcessId -eq $process.Id -or $_.ParentProcessId -eq $process.Id })
-            $processIds = @($process.Id) + @($processTree | Select-Object -ExpandProperty ProcessId)
-            $listener = Get-NetTCPConnection -State Listen -ErrorAction SilentlyContinue | Where-Object { ($processIds -contains $_.OwningProcess) -and ($_.LocalAddress -in @('127.0.0.1', '::1')) }
             if (-not $listener) { throw 'Installed app did not open a loopback listener' }
             $port = $listener | Select-Object -First 1 -ExpandProperty LocalPort
             $health = Invoke-WebRequest -Uri "http://127.0.0.1:$port/api/health" -UseBasicParsing
@@ -105,7 +117,8 @@ jobs:
             npm run test:e2e -- --grep 'HWPX 데모 양식을|HWP 데모 양식은|PDF 데모 양식에서'
             if ($LASTEXITCODE -ne 0) { throw "Installed app form regression failed with code $LASTEXITCODE" }
           } finally {
-            if (-not $process.HasExited) { Stop-Process -Id $process.Id -Force }
+            if ($previousAppData) { $env:APPDATA = $previousAppData } else { Remove-Item Env:APPDATA -ErrorAction SilentlyContinue }
+            & taskkill.exe /F /T /PID $process.Id 2>$null | Out-Null
           }
       - name: Smoke test lightweight NSIS installation
         shell: pwsh
