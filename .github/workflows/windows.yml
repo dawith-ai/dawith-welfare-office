@@ -143,11 +143,13 @@ jobs:
           $previousAppData = $env:APPDATA
           $env:APPDATA = $appDataDir
           try {
-            $launch = Start-Process -FilePath $installedApp -PassThru -Wait
-            if ($launch.ExitCode -ne 0) { throw "Lightweight launcher failed with code $($launch.ExitCode)" }
+            $launch = Start-Process -FilePath $installedApp -PassThru
             $runtimeFile = Join-Path $appDataDir 'Dawith Welfare Office\runtime.json'
             $deadline = (Get-Date).AddSeconds(15)
-            while (-not (Test-Path $runtimeFile) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 250 }
+            while (-not (Test-Path $runtimeFile) -and (Get-Date) -lt $deadline) {
+              if ($launch.HasExited) { throw "Lightweight launcher exited with code $($launch.ExitCode)" }
+              Start-Sleep -Milliseconds 250
+            }
             if (-not (Test-Path $runtimeFile)) { throw 'Lightweight app did not create runtime.json' }
             $runtime = Get-Content $runtimeFile -Raw | ConvertFrom-Json
             $health = Invoke-WebRequest -Uri "$($runtime.url)/api/health" -UseBasicParsing -TimeoutSec 5
@@ -160,8 +162,9 @@ jobs:
             if ($previousAppData) { $env:APPDATA = $previousAppData } else { Remove-Item Env:APPDATA -ErrorAction SilentlyContinue }
             $runtimeFile = Join-Path $appDataDir 'Dawith Welfare Office\runtime.json'
             if (Test-Path $runtimeFile) {
-              try { $runtime = Get-Content $runtimeFile -Raw | ConvertFrom-Json; Stop-Process -Id $runtime.pid -Force -ErrorAction SilentlyContinue } catch { }
+              try { $runtime = Get-Content $runtimeFile -Raw | ConvertFrom-Json; & taskkill.exe /F /T /PID $runtime.pid 2>$null | Out-Null } catch { }
             }
+            if ($launch -and -not $launch.HasExited) { & taskkill.exe /F /T /PID $launch.Id 2>$null | Out-Null }
           }
       - name: Upload installers
         if: always()
