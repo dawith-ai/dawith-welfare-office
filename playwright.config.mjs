@@ -23,6 +23,7 @@ export default defineConfig({
   ...(externalBaseURL ? {} : {
     webServer: {
       command,
+      env: { NODE_ENV: 'test' },
       url: 'http://127.0.0.1:4397/api/health',
       reuseExistingServer: !process.env.CI,
       timeout: 120000,

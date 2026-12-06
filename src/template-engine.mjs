@@ -210,7 +210,10 @@ export async function analyzeImportedTemplate({ fileName, data } = {}) {
     const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
     let pdf;
     try { pdf = await pdfjs.getDocument({ data: new Uint8Array(buffer), useWorkerFetch: false, isEvalSupported: false, disableFontFace: true, standardFontDataUrl: standardFontDataPath }).promise; }
-    catch { throw new Error('template_invalid'); }
+    catch (error) {
+      if (process.env.NODE_ENV === 'test') console.error('PDF.js template parse failed:', error?.stack || error);
+      throw new Error('template_invalid');
+    }
     const pageTexts = [];
     const positioned = [];
     const widgetPositions = new Map();
