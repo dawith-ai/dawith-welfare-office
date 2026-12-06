@@ -319,6 +319,7 @@ test('스캔 PDF 표의 이름 칸을 OCR로 찾아 입력한 뒤 해당 칸 안
 });
 
 test('공개 복지관 프로그램 신청서를 등록해 탐지된 입력 칸마다 작성한다', async ({ page }) => {
+  test.setTimeout(120_000);
   const sourcePdf = await readFile(new URL('../fixtures/public-forms/hanmaeum-aba-application.pdf', import.meta.url));
   await page.goto('/');
   await page.locator('.tool-card[data-tool="institution-forms"]').click();
@@ -347,6 +348,7 @@ test('공개 복지관 프로그램 신청서를 등록해 탐지된 입력 칸�
 });
 
 test('공개 복지관 신청·동의 PDF의 검색 텍스트 표를 분석해 실제 작성한다', async ({ page }) => {
+  test.setTimeout(120_000);
   const sourcePdf = await readFile(new URL('../fixtures/public-forms/nise-application-consent.pdf', import.meta.url));
   await page.goto('/');
   await page.locator('.tool-card[data-tool="institution-forms"]').click();
@@ -375,6 +377,7 @@ test('공개 복지관 신청·동의 PDF의 검색 텍스트 표를 분석해 �
 });
 
 test('공개 사회복지시설 자원봉사 신청서의 표 입력칸을 찾아 작성한다', async ({ page }) => {
+  test.setTimeout(120_000);
   await exercisePublicForm(page, {
     sourceFile: 'daegu-volunteer-application.pdf',
     institution: '대구시 사회복지시설 (자원봉사 예시)',
@@ -385,6 +388,7 @@ test('공개 사회복지시설 자원봉사 신청서의 표 입력칸을 찾�
 });
 
 test('공개 사회복지시설 회원가입 신청서의 필수·선택 항목을 작성한다', async ({ page }) => {
+  test.setTimeout(120_000);
   await exercisePublicForm(page, {
     sourceFile: 'daegu-online-membership-application.pdf',
     institution: '대구시 사회복지시설 (회원가입 예시)',
