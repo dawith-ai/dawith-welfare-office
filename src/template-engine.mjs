@@ -235,9 +235,13 @@ function scannedPdfHorizontalLines(image) {
   const { width, height, data } = image;
   const rows = new Uint32Array(height);
   for (let y = 0; y < height; y += 1) {
+    let run = 0;
     for (let x = 0; x < width; x += 1) {
       const offset = (y * width + x) * 4;
-      if (data[offset] < 85 && data[offset + 1] < 85 && data[offset + 2] < 85) rows[y] += 1;
+      if (data[offset] < 170 && data[offset + 1] < 170 && data[offset + 2] < 170) {
+        run += 1;
+        rows[y] = Math.max(rows[y], run);
+      } else run = 0;
     }
   }
   return groupPixelLines(rows, width * 0.24, 2);
@@ -248,28 +252,18 @@ function scannedPdfVerticalLines(image, top, bottom) {
   const height = bottom - top;
   if (height < 12) return [];
   const columns = new Uint32Array(width);
-  for (let y = top; y < bottom; y += 1) {
-    for (let x = 0; x < width; x += 1) {
+  for (let x = 0; x < width; x += 1) {
+    let run = 0;
+    for (let y = top; y < bottom; y += 1) {
       const offset = (y * width + x) * 4;
-      if (data[offset] < 85 && data[offset + 1] < 85 && data[offset + 2] < 85) columns[x] += 1;
+      if (data[offset] < 170 && data[offset + 1] < 170 && data[offset + 2] < 170) {
+        run += 1;
+        columns[x] = Math.max(columns[x], run);
+      } else run = 0;
     }
   }
-  return groupPixelLines(columns, height * 0.62, 1);
+  return groupPixelLines(columns, height * 0.78, 1);
 }
-
-const OCR_FORM_LABELS = [
-  [/이름|성명/, '이름'],
-  [/생년월일|주민등록번호/, '생년월일'],
-  [/전화번호|휴대전화|연락처/, '연락처'],
-  [/이메일|전자우편/, '이메일'],
-  [/주소/, '주소'],
-  [/학교|유치원/, '학교·유치원'],
-  [/장애명|진단명/, '장애명·진단명'],
-  [/인지/, '인지'],
-  [/운동/, '운동'],
-  [/의사소통/, '의사소통'],
-  [/사회성/, '사회성'],
-];
 
 function inferScannedPdfFields({ ocrPages, pageSizes, imagePages }) {
   const fields = [];
@@ -277,49 +271,61 @@ function inferScannedPdfFields({ ocrPages, pageSizes, imagePages }) {
     const image = imagePages[pageIndex];
     const { width, height, scale } = pageSizes[pageIndex];
     const horizontal = scannedPdfHorizontalLines(image);
-    for (const line of lines) {
-      const text = String(line.text || '').replace(/[\s:：*·ㆍ]/g, '');
-      const entry = OCR_FORM_LABELS.find(([pattern]) => pattern.test(text));
-      if (!entry) continue;
-      const bbox = line.bbox;
-      const top = horizontal.filter((value) => value <= bbox.y0 + 2).at(-1);
-      const bottom = horizontal.find((value) => value >= bbox.y1 - 2);
-      if (!Number.isFinite(top) || !Number.isFinite(bottom) || bottom - top < 22 || bottom - top > height * 0.15) continue;
-      const vertical = scannedPdfVerticalLines(image, top, bottom);
-      const centerX = (bbox.x0 + bbox.x1) / 2;
-      const labelRightIndex = vertical.findIndex((value) => value > centerX);
-      if (labelRightIndex < 1 || labelRightIndex + 1 >= vertical.length) continue;
-      const x0 = vertical[labelRightIndex];
-      const x1 = vertical[labelRightIndex + 1];
+    const rows = horizontal.slice(0, -1).map((top, index) => ({ top, bottom: horizontal[index + 1] }))
+      .filter(({ top, bottom }) => bottom - top >= 22 && bottom - top <= height * 0.15);
+    for (const { top, bottom } of rows) {
       const rowHeight = bottom - top;
-      const cellWidth = x1 - x0;
-      if (cellWidth < rowHeight * 1.5 || cellWidth > width * 0.7) continue;
+      const vertical = scannedPdfVerticalLines(image, top, bottom);
+      if (vertical.length < 3) continue;
       const inset = Math.max(3, Math.round(scale * 1.7));
-      const inner = { x0: x0 + inset, x1: x1 - inset, y0: top + inset, y1: bottom - inset };
-      const content = words.filter((word) => word.confidence >= 42 && word.bbox.x0 >= inner.x0 && word.bbox.x1 <= inner.x1 && word.bbox.y0 >= inner.y0 && word.bbox.y1 <= inner.y1);
-      const isPrintedChoiceHint = (value) => /^[\s.[\]()/·ㆍ_＿0-9남여년월일-]+$/.test(value);
-      if (content.some((word) => !isPrintedChoiceHint(word.text))) continue;
-
-      const pageHeight = pageSizes[pageIndex].pdfHeight;
-      fields.push({
-        key: `pdf_ocr_${fields.length + 1}`,
-        label: entry[1],
-        type: 'pdf-ocr',
-        pageIndex,
-        x: inner.x0 / scale,
-        y: pageHeight - inner.y1 / scale,
-        width: (inner.x1 - inner.x0) / scale,
-        height: (inner.y1 - inner.y0) / scale,
-        fontSize: Math.max(8, Math.min(12, (inner.y1 - inner.y0) / scale * 0.42)),
-        required: false,
-        confidence: 'inferred',
+      const cells = vertical.slice(0, -1).map((x0, index) => {
+        const x1 = vertical[index + 1];
+        const inner = { x0: x0 + inset, x1: x1 - inset, y0: top + inset, y1: bottom - inset };
+        const content = words.filter((word) => {
+          const centerX = (word.bbox.x0 + word.bbox.x1) / 2;
+          const centerY = (word.bbox.y0 + word.bbox.y1) / 2;
+          return word.confidence >= 42 && centerX >= inner.x0 && centerX <= inner.x1 && centerY >= inner.y0 && centerY <= inner.y1;
+        });
+        return { inner, content, width: x1 - x0 };
       });
+      const rowText = cells.flatMap((cell) => cell.content.map((word) => word.text)).join('').replace(/\s+/g, '');
+      if (/□|동의함|동의하지않음|동의하십니까|제공에동의|SMS/.test(rowText)) continue;
+      for (let cellIndex = 0; cellIndex < cells.length - 1; cellIndex += 1) {
+        const labelCell = cells[cellIndex];
+        const valueCell = cells[cellIndex + 1];
+        const labelText = labelCell.content.map((word) => word.text).join(' ').replace(/[\s:：*·ㆍ]+/g, ' ').trim();
+        const displayLabel = labelText.replace(/^[*•※#\s]+/, '').replace(/(?<=\p{Script=Hangul})\s+(?=\p{Script=Hangul})/gu, '').replace(/\s+/g, ' ').trim();
+        const compactLabel = displayLabel.replace(/[\s()[\]【】「」『』.,，.·ㆍ:：/]/g, '');
+        const labelWords = labelText.split(/\s+/).filter(Boolean);
+        if (compactLabel.length < 2 || compactLabel.length > 16 || labelText.length > 24 || labelWords.length > 10) continue;
+        if (/동의|개인정보|보유기간|수집|이용|제공|목적|사업|서류|증빙|제출|업무|항목|기간|선택정보|필수정보/.test(compactLabel)) continue;
+        if (/^(성별남여|구분|내용|비고|연락처받는곳|전화|주소우편|지않음|않음)$/.test(compactLabel)) continue;
+        if (labelCell.width > width * 0.34 || labelCell.width < rowHeight * 0.55) continue;
+        if ((valueCell.inner.y1 - valueCell.inner.y0) / scale < 8 || valueCell.width / scale < 30 || valueCell.width < rowHeight * 1.25 || valueCell.width > width * 0.75) continue;
+        const valueHasText = valueCell.content.some((word) => !/^[\s.[\]()/·ㆍ_＿0-9남여년월일-]+$/.test(word.text));
+        if (valueHasText) continue;
+        const { x0, x1, y0, y1 } = valueCell.inner;
+        const pageHeight = pageSizes[pageIndex].pdfHeight;
+        fields.push({
+          key: `pdf_ocr_${fields.length + 1}`,
+          label: displayLabel === '전번호' ? '연락처' : displayLabel,
+          type: 'pdf-ocr',
+          pageIndex,
+          x: x0 / scale,
+          y: pageHeight - y1 / scale,
+          width: (x1 - x0) / scale,
+          height: (y1 - y0) / scale,
+          fontSize: Math.max(8, Math.min(12, (y1 - y0) / scale * 0.42)),
+          required: false,
+          confidence: 'inferred',
+        });
+      }
     }
   }
   return fields;
 }
 
-async function analyzeScannedPdf(pdf, pageTexts) {
+async function analyzeScannedPdf(pdf, pageTexts, { includeTextPages = false, maxPages = 20 } = {}) {
   const { createCanvas } = await import('@napi-rs/canvas');
   const worker = await getKoreanOcrWorker();
   const ocrPages = [];
@@ -327,28 +333,45 @@ async function analyzeScannedPdf(pdf, pageTexts) {
   const pageSizes = [];
   const ocrText = Array(pdf.numPages).fill('');
   const scale = 2.4;
+  let skippedPages = 0;
   for (let pageIndex = 0; pageIndex < pdf.numPages; pageIndex += 1) {
-    if (pageTexts[pageIndex]?.trim()) continue;
+    if (pageTexts[pageIndex]?.trim() && !includeTextPages) continue;
+    if (ocrPages.length >= maxPages) { skippedPages += 1; continue; }
     const page = await pdf.getPage(pageIndex + 1);
     const viewport = page.getViewport({ scale });
     const canvas = createCanvas(Math.ceil(viewport.width), Math.ceil(viewport.height));
     const context = canvas.getContext('2d');
     await page.render({ canvasContext: context, viewport }).promise;
     const image = context.getImageData(0, 0, canvas.width, canvas.height);
-    const { data } = await worker.recognize(canvas.toBuffer('image/png'), {}, { blocks: true });
-    const lines = [];
-    const words = [];
-    for (const block of data.blocks || []) for (const paragraph of block.paragraphs || []) for (const line of paragraph.lines || []) {
-      lines.push(line);
-      words.push(...line.words);
+    let recognizedText = '';
+    let lines = [];
+    let words = [];
+    if (pageTexts[pageIndex]?.trim()) {
+      const content = await page.getTextContent();
+      words = content.items.filter((item) => String(item.str || '').trim()).map((item) => {
+        const x = Number(item.transform?.[4] || 0);
+        const y = Number(item.transform?.[5] || 0);
+        const itemWidth = Math.max(1, Number(item.width || item.height || 1));
+        const itemHeight = Math.max(1, Number(item.height || item.transform?.[3] || 1));
+        const rect = viewport.convertToViewportRectangle([x, y - itemHeight * 0.2, x + itemWidth, y + itemHeight * 0.8]);
+        return { text: item.str, confidence: 100, bbox: { x0: Math.min(rect[0], rect[2]), y0: Math.min(rect[1], rect[3]), x1: Math.max(rect[0], rect[2]), y1: Math.max(rect[1], rect[3]) } };
+      });
+      recognizedText = pageTexts[pageIndex];
+    } else {
+      const { data } = await worker.recognize(canvas.toBuffer('image/png'), {}, { blocks: true });
+      for (const block of data.blocks || []) for (const paragraph of block.paragraphs || []) for (const line of paragraph.lines || []) {
+        lines.push(line);
+        words.push(...line.words);
+      }
+      recognizedText = data.text || '';
     }
     ocrPages.push({ pageIndex, lines, words });
     imagePages[pageIndex] = image;
     pageSizes[pageIndex] = { scale, width: canvas.width, height: canvas.height, pdfHeight: page.view[3] - page.view[1] };
-    ocrText[pageIndex] = data.text || '';
+    ocrText[pageIndex] = recognizedText;
     page.cleanup();
   }
-  return { fields: inferScannedPdfFields({ ocrPages, pageSizes, imagePages }), text: ocrText.join('\n') };
+  return { fields: inferScannedPdfFields({ ocrPages, pageSizes, imagePages }), text: ocrText.join('\n'), skippedPages };
 }
 
 export async function analyzeImportedTemplate({ fileName, data } = {}) {
@@ -407,10 +430,15 @@ export async function analyzeImportedTemplate({ fileName, data } = {}) {
     let scannedPdfText = '';
     let scannedPdfError = false;
     let fields = [...widgets, ...staticFields].slice(0, 80);
-    if (pageTexts.some((text) => !text.trim())) {
+    let skippedOcrPages = 0;
+    if (pageTexts.some((text) => !text.trim()) || fields.length < 3) {
       try {
-        const scanned = await analyzeScannedPdf(pdf, pageTexts);
-        fields = [...fields, ...scanned.fields].slice(0, 80);
+        const hasTextPages = fields.length < 3 && pageTexts.some((text) => text.trim());
+        const scanned = await analyzeScannedPdf(pdf, pageTexts, { includeTextPages: hasTextPages });
+        const existingPositions = new Set(fields.map((field) => `${field.pageIndex}:${Math.round(field.x)}:${Math.round(field.y)}`));
+        const uniqueScanned = scanned.fields.filter((field) => !existingPositions.has(`${field.pageIndex}:${Math.round(field.x)}:${Math.round(field.y)}`));
+        fields = [...fields, ...uniqueScanned].slice(0, 80);
+        skippedOcrPages = scanned.skippedPages;
         scannedPdfText = scanned.text;
       } catch (error) {
         scannedPdfError = true;
@@ -423,6 +451,7 @@ export async function analyzeImportedTemplate({ fileName, data } = {}) {
     if (pdfFields.length > widgets.length) warnings.push('체크박스·선택 목록이나 위치를 확인할 수 없는 PDF 폼 항목은 자동 작성 대상에서 제외했습니다.');
     if (scannedPdfError) warnings.push('스캔 PDF OCR을 실행하지 못했습니다. PDF가 선명한지 확인한 뒤 다시 분석하세요.');
     if (fields.some((field) => field.type === 'pdf-ocr')) warnings.push('OCR로 표의 빈 입력 칸을 추정했습니다. 작성본은 원본과 대조해 확인하세요.');
+    if (skippedOcrPages) warnings.push(`문서가 길어 OCR은 최대 20쪽까지만 분석했습니다. 나머지 ${skippedOcrPages}쪽은 입력 칸 분석에서 제외됐습니다.`);
     if (!fields.length) warnings.push('PDF에서 입력 필드를 찾지 못했습니다. 직접 입력할 수 있는 PDF 텍스트 필드나 선명한 표 양식인지 확인하세요.');
     return { format: 'pdf', fileName: path.basename(fileName), size: buffer.length, pages: pdfDocument.getPageCount(), fields, fieldCount: fields.length, ready: fields.length > 0, warnings, guidance: 'PDF 입력 필드·밑줄·스캔 표의 빈 칸을 찾아 로컬 양식함에 등록합니다.', sourceFormat: 'pdf', outputFormat: 'pdf', outputData: buffer, extractedText: [pageTexts.join('\n'), scannedPdfText].filter(Boolean).join('\n') };
   }

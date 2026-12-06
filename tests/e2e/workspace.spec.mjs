@@ -67,6 +67,65 @@ async function scannedPdfFormBuffer() {
   return Buffer.from(await document.save());
 }
 
+async function expectFilledPdfFieldsVisible(filePath, fields) {
+  const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
+  const pdf = await pdfjs.getDocument({ data: new Uint8Array(await readFile(filePath)), useWorkerFetch: false, isEvalSupported: false, disableFontFace: true }).promise;
+  const { createCanvas } = await import('@napi-rs/canvas');
+  const byPage = new Map();
+  for (const field of fields) {
+    if (!byPage.has(field.pageIndex)) byPage.set(field.pageIndex, []);
+    byPage.get(field.pageIndex).push(field);
+  }
+  for (const [pageIndex, pageFields] of byPage) {
+    const renderedPage = await pdf.getPage(pageIndex + 1);
+    const scale = 3;
+    const viewport = renderedPage.getViewport({ scale });
+    const canvas = createCanvas(viewport.width, viewport.height);
+    await renderedPage.render({ canvasContext: canvas.getContext('2d'), viewport }).promise;
+    const pixels = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data;
+    for (const field of pageFields) {
+      const inset = 2.5;
+      const left = Math.max(0, Math.floor((field.x + inset) * scale));
+      const right = Math.min(canvas.width, Math.ceil((field.x + field.width - inset) * scale));
+      const top = Math.max(0, Math.floor(viewport.height - (field.y + field.height - inset) * scale));
+      const bottom = Math.min(canvas.height, Math.ceil(viewport.height - (field.y + inset) * scale));
+      let darkPixels = 0;
+      for (let y = top; y < bottom; y += 1) for (let x = left; x < right; x += 1) {
+        const offset = (y * canvas.width + x) * 4;
+        if (pixels[offset] < 80 && pixels[offset + 1] < 80 && pixels[offset + 2] < 80) darkPixels += 1;
+      }
+      expect(darkPixels, `Filled text for ${field.label} should render inside page ${pageIndex + 1} field bounds`).toBeGreaterThan(2);
+    }
+  }
+  await pdf.destroy();
+}
+
+async function exercisePublicForm(page, { sourceFile, institution, uploadName, minFields, pageCount }) {
+  const sourcePdf = await readFile(new URL(`../fixtures/public-forms/${sourceFile}`, import.meta.url));
+  await page.goto('/');
+  await page.locator('.tool-card[data-tool="institution-forms"]').click();
+  await page.locator('#formInstitution').fill(institution);
+  await page.locator('#formUpload').setInputFiles({ name: uploadName, mimeType: 'application/pdf', buffer: sourcePdf });
+  const analysisResponse = page.waitForResponse((response) => response.url().includes('/api/document-templates/analyze'));
+  await page.locator('#formAnalyze').click();
+  const response = await analysisResponse;
+  const analysis = await response.json();
+  expect(response.ok(), `${uploadName} analysis returned ${response.status()}: ${JSON.stringify(analysis)}`).toBe(true);
+  const fields = analysis.analysis.fields.filter((field) => field.type === 'pdf-ocr');
+  expect(fields.length, `Expected at least ${minFields} fields in ${uploadName}, got ${JSON.stringify(analysis.analysis.fields)}`).toBeGreaterThanOrEqual(minFields);
+  await page.locator('#formSave').click();
+  await expect(page.locator('#formFillPanel')).toBeVisible({ timeout: 60000 });
+  for (const [index, field] of fields.entries()) await page.locator(`[data-form-field="${field.key}"]`).fill(`작성${index + 1}`);
+  const downloadPromise = page.waitForEvent('download');
+  await page.locator('#formRender').click();
+  const download = await downloadPromise;
+  expect(download.suggestedFilename()).toBe(`${uploadName.replace(/\.pdf$/i, '')}_작성본.pdf`);
+  const output = await PDFDocument.load(await readFile(await download.path()));
+  expect(output.getPageCount()).toBe(pageCount);
+  expect(output.getForm().getFields()).toHaveLength(0);
+  await expectFilledPdfFieldsVisible(await download.path(), fields);
+}
+
 test('홈에서 비AI 로컬 도구를 검색하고 분류할 수 있다', async ({ page }) => {
   await page.goto('/');
   await expect(page).toHaveTitle(/Dawith 복지 업무 도구함/);
@@ -259,31 +318,80 @@ test('스캔 PDF 표의 이름 칸을 OCR로 찾아 입력한 뒤 해당 칸 안
   await rendered.destroy();
 });
 
-test('공개 복지관 PDF를 화면에서 등록하고 실제 신청서에 작성한다', async ({ page }) => {
-  test.skip(!process.env.WELFARE_REAL_FORM_PATH, 'Set WELFARE_REAL_FORM_PATH to a public blank welfare-center PDF.');
-  const sourcePdf = await readFile(process.env.WELFARE_REAL_FORM_PATH);
+test('공개 복지관 프로그램 신청서를 등록해 탐지된 입력 칸마다 작성한다', async ({ page }) => {
+  const sourcePdf = await readFile(new URL('../fixtures/public-forms/hanmaeum-aba-application.pdf', import.meta.url));
   await page.goto('/');
   await page.locator('.tool-card[data-tool="institution-forms"]').click();
-  await page.locator('#formInstitution').fill('성남시 한마음복지관 (공개 빈 서식 검증)');
+  await page.locator('#formInstitution').fill('성남시 한마음복지관');
   await page.locator('#formUpload').setInputFiles({ name: '한마음복지관-ABA부모대학-수강신청서.pdf', mimeType: 'application/pdf', buffer: sourcePdf });
   const analysisResponse = page.waitForResponse((response) => response.url().includes('/api/document-templates/analyze'));
   await page.locator('#formAnalyze').click();
   const response = await analysisResponse;
   const analysis = await response.json();
   expect(response.ok(), `Real welfare PDF analysis returned ${response.status()}: ${JSON.stringify(analysis)}`).toBe(true);
-  expect(analysis.analysis.fieldCount).toBeGreaterThan(0);
-  const nameField = analysis.analysis.fields.find((field) => field.type === 'pdf-ocr' && field.label === '이름');
-  expect(nameField, 'The public application should expose an OCR-detected name field').toBeDefined();
+  const fields = analysis.analysis.fields.filter((field) => field.type === 'pdf-ocr');
+  expect(fields.length, `Expected several table fields, got ${JSON.stringify(analysis.analysis.fields)}`).toBeGreaterThanOrEqual(6);
+  expect(fields.every((field) => field.pageIndex === 2), 'ABA form fields should be detected on the application page').toBe(true);
   await page.locator('#formSave').click();
-  await expect(page.locator('#formFillPanel')).toContainText('9개 항목', { timeout: 60000 });
-  await page.locator(`[data-form-field="${nameField.key}"]`).fill('홍길동');
+  await expect(page.locator('#formFillPanel')).toBeVisible({ timeout: 60000 });
+  for (const [index, field] of fields.entries()) await page.locator(`[data-form-field="${field.key}"]`).fill(`검증${index + 1}`);
   const downloadPromise = page.waitForEvent('download');
   await page.locator('#formRender').click();
   const download = await downloadPromise;
   expect(download.suggestedFilename()).toBe('한마음복지관-ABA부모대학-수강신청서_작성본.pdf');
-  const output = await PDFDocument.load(await readFile(await download.path()));
+  const outputBytes = await readFile(await download.path());
+  const output = await PDFDocument.load(outputBytes);
   expect(output.getPageCount()).toBe(4);
   expect(output.getForm().getFields()).toHaveLength(0);
+  await expectFilledPdfFieldsVisible(await download.path(), fields);
+});
+
+test('공개 복지관 신청·동의 PDF의 검색 텍스트 표를 분석해 실제 작성한다', async ({ page }) => {
+  const sourcePdf = await readFile(new URL('../fixtures/public-forms/nise-application-consent.pdf', import.meta.url));
+  await page.goto('/');
+  await page.locator('.tool-card[data-tool="institution-forms"]').click();
+  await page.locator('#formInstitution').fill('나사함발달장애인복지관');
+  await page.locator('#formUpload').setInputFiles({ name: '나사함-신청서-개인정보동의서.pdf', mimeType: 'application/pdf', buffer: sourcePdf });
+  const analysisResponse = page.waitForResponse((response) => response.url().includes('/api/document-templates/analyze'));
+  await page.locator('#formAnalyze').click();
+  const response = await analysisResponse;
+  const analysis = await response.json();
+  expect(response.ok(), `NISE PDF analysis returned ${response.status()}: ${JSON.stringify(analysis)}`).toBe(true);
+  const fields = analysis.analysis.fields.filter((field) => field.type === 'pdf-ocr');
+  expect(fields.length, `Expected application fields only, got ${JSON.stringify(analysis.analysis.fields)}`).toBeGreaterThanOrEqual(8);
+  expect(fields.every((field) => field.pageIndex === 0), 'Legal text on the consent page must not become fillable fields').toBe(true);
+  await page.locator('#formSave').click();
+  await expect(page.locator('#formFillPanel')).toBeVisible({ timeout: 60000 });
+  for (const [index, field] of fields.entries()) await page.locator(`[data-form-field="${field.key}"]`).fill(`확인${index + 1}`);
+  const downloadPromise = page.waitForEvent('download');
+  await page.locator('#formRender').click();
+  const download = await downloadPromise;
+  expect(download.suggestedFilename()).toBe('나사함-신청서-개인정보동의서_작성본.pdf');
+  const outputBytes = await readFile(await download.path());
+  const output = await PDFDocument.load(outputBytes);
+  expect(output.getPageCount()).toBe(2);
+  expect(output.getForm().getFields()).toHaveLength(0);
+  await expectFilledPdfFieldsVisible(await download.path(), fields);
+});
+
+test('공개 사회복지시설 자원봉사 신청서의 표 입력칸을 찾아 작성한다', async ({ page }) => {
+  await exercisePublicForm(page, {
+    sourceFile: 'daegu-volunteer-application.pdf',
+    institution: '대구시 사회복지시설 (자원봉사 예시)',
+    uploadName: '자원봉사-신청서.pdf',
+    minFields: 8,
+    pageCount: 1,
+  });
+});
+
+test('공개 사회복지시설 회원가입 신청서의 필수·선택 항목을 작성한다', async ({ page }) => {
+  await exercisePublicForm(page, {
+    sourceFile: 'daegu-online-membership-application.pdf',
+    institution: '대구시 사회복지시설 (회원가입 예시)',
+    uploadName: '온라인-회원가입-신청서.pdf',
+    minFields: 4,
+    pageCount: 1,
+  });
 });
 
 test('왼쪽 분류를 누르면 머리말과 도구 목록이 함께 바뀐다', async ({ page }) => {
