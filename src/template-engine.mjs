@@ -196,6 +196,8 @@ function kordocFormFields(schema) {
     key: `hwp_form_${index + 1}`,
     label: String(field.label || `입력 항목 ${index + 1}`).trim(),
     matchLabel: String(field.label || `입력 항목 ${index + 1}`).trim(),
+    row: Number(field.row || 0),
+    col: Number(field.col || 0),
     placeholder: `표 ${Number(field.row || 0) + 1}행 ${Number(field.col || 0) + 1}열`,
     type: 'hwp-structured',
     fieldType: field.type || 'text',
@@ -207,6 +209,61 @@ function kordocFormFields(schema) {
 
 function normalizeFormLabel(value) {
   return String(value || '').normalize('NFKC').toLocaleLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
+}
+
+function expandRepeatedTableFields(blocks, fields) {
+  const fieldsByRow = new Map();
+  for (const field of fields) {
+    if (!Number.isInteger(field.row)) continue;
+    if (!fieldsByRow.has(field.row)) fieldsByRow.set(field.row, []);
+    fieldsByRow.get(field.row).push(field);
+  }
+
+  const repeated = [];
+  for (const group of fieldsByRow.values()) {
+    if (group.length < 3) continue;
+    const matches = [];
+    for (const block of blocks || []) {
+      const rows = block.type === 'table' ? block.table?.cells : null;
+      if (!Array.isArray(rows)) continue;
+      for (let headerRow = 0; headerRow + 1 < rows.length; headerRow += 1) {
+        if (group.every((field) => normalizeFormLabel(rows[headerRow]?.[field.col]?.text) === normalizeFormLabel(field.matchLabel || field.label))) {
+          matches.push({ rows, headerRow });
+        }
+      }
+    }
+    if (matches.length !== 1) continue;
+    const { rows, headerRow } = matches[0];
+    const firstBodyRow = headerRow + 1;
+    if (!group.every((field) => field.row === firstBodyRow)) continue;
+
+    const rowSignature = (row) => row.map((cell) => `${Number(cell.colSpan || 1)}:${Number(cell.rowSpan || 1)}`).join(',');
+    const signature = rowSignature(rows[firstBodyRow] || []);
+    const blankRows = [];
+    for (let rowIndex = firstBodyRow; rowIndex < rows.length; rowIndex += 1) {
+      const row = rows[rowIndex];
+      if (rowSignature(row) !== signature || row.some((cell) => String(cell.text || '').trim())) break;
+      blankRows.push(rowIndex);
+    }
+    if (blankRows.length < 2) continue;
+
+    for (let rowOffset = 1; rowOffset < blankRows.length; rowOffset += 1) {
+      const rowNumber = rowOffset + 1;
+      for (const field of group) {
+        const baseLabel = field.matchLabel || field.label;
+        repeated.push({
+          ...field,
+          key: `${field.key}_repeat_${rowNumber}`,
+          label: `${baseLabel} (${rowNumber}번째 행)`,
+          matchLabel: baseLabel,
+          placeholder: `표 ${blankRows[rowOffset] + 1}행 ${Number(field.col || 0) + 1}열`,
+          row: blankRows[rowOffset],
+          order: fields.length + repeated.length + 1,
+        });
+      }
+    }
+  }
+  return [...fields, ...repeated];
 }
 
 function valuesByFormLabel(definitions, valueFor) {
@@ -240,12 +297,16 @@ async function makeWritableKordocFields(data, fields) {
   const collapsed = [];
   for (const group of byTarget.values()) {
     const first = group[0];
+    const target = targetByMarker.get(markers.get(first.key));
+    let field = first;
     if (group.length > 1) {
       const detail = group.slice(1).map((field) => field.label.replace(/[()（）:：]/g, '').trim()).filter(Boolean);
-      collapsed.push({ ...first, label: [...new Set([first.label, ...detail])].join(' · ') });
-    } else collapsed.push(first);
+      field = { ...first, label: [...new Set([first.label, ...detail])].join(' · ') };
+    }
+    collapsed.push({ field, target });
   }
-  return { fields: collapsed, unplaced: fields.length - writable.length };
+  collapsed.sort((a, b) => a.target.table - b.target.table || a.target.row - b.target.row || a.target.col - b.target.col);
+  return { fields: collapsed.map(({ field }) => field), unplaced: fields.length - writable.length };
 }
 
 function markersHasValue(markers, value) {
@@ -477,7 +538,7 @@ export async function analyzeImportedTemplate({ fileName, data } = {}) {
       if (parsed.success) {
         parsedText = parsed.markdown || '';
         parsedPages = Number(parsed.pageCount || 0);
-        const candidates = kordocFormFields(extractFormSchema(parsed.blocks));
+        const candidates = expandRepeatedTableFields(parsed.blocks, kordocFormFields(extractFormSchema(parsed.blocks)));
         const writable = await makeWritableKordocFields(outputData, candidates);
         structuredFields = writable.fields;
         unplacedFields = writable.unplaced;

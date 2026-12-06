@@ -203,9 +203,11 @@ test('공개 사회복지관 사례 의뢰서 HWP에서 표 입력란을 추출�
   const analysis = await response.json();
   expect(response.ok(), `Public HWP analysis returned ${response.status()}: ${JSON.stringify(analysis)}`).toBe(true);
   const fields = analysis.analysis.fields.filter((field) => field.type === 'hwp-structured');
-  expect(fields.length, `Expected structured fields from the real HWP table, got ${JSON.stringify(analysis.analysis.fields)}`).toBeGreaterThanOrEqual(15);
+  expect(fields.length, `Expected structured fields from the real HWP table, got ${JSON.stringify(analysis.analysis.fields)}`).toBeGreaterThanOrEqual(35);
   expect(fields.some((field) => field.label.includes('성 명'))).toBe(true);
   expect(fields.some((field) => field.label.includes('담당자 의견'))).toBe(true);
+  expect(fields.some((field) => field.label === '성명 (2번째 행)')).toBe(true);
+  expect(fields.some((field) => field.label === '건강상태 (4번째 행)')).toBe(true);
 
   await page.locator('#formSave').click();
   await expect(page.locator('#formFillPanel')).toBeVisible({ timeout: 60_000 });
@@ -221,6 +223,14 @@ test('공개 사회복지관 사례 의뢰서 HWP에서 표 입력란을 추출�
   const output = await parse(outputBytes, { ocr: false });
   expect(output.success).toBe(true);
   for (const value of values) expect(output.markdown).toContain(value);
+  const outputTable = output.blocks.find((block) => block.type === 'table')?.table;
+  expect(outputTable).toBeTruthy();
+  const familyRows = outputTable.cells.slice(7, 11);
+  expect(familyRows).toHaveLength(4);
+  for (const row of familyRows) {
+    const writtenCells = row.filter((cell) => /HWP검증\d+/.test(cell.text || ''));
+    expect(writtenCells, `Expected all six family columns to be filled in this row: ${JSON.stringify(row)}`).toHaveLength(6);
+  }
 });
 
 test('기관 양식함은 모바일 폭에서도 가로로 넘치지 않는다', async ({ page }) => {
