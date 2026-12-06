@@ -46,7 +46,8 @@ for (const file of ['desktop/lite.mjs', 'desktop/lite-updater.mjs']) copy(path.j
 fs.writeFileSync(path.join(appDir, 'package.json'), `${JSON.stringify({ name: pkg.name, version, private: true, license: pkg.license }, null, 2)}\n`);
 
 // Runtime dependencies only (electron-updater belongs to the Electron build).
-const runtimeDeps = Object.keys(pkg.dependencies).filter((name) => name !== 'electron-updater');
+// PDF.js relies on this optional native package to provide DOMMatrix in Node.
+const runtimeDeps = [...Object.keys(pkg.dependencies).filter((name) => name !== 'electron-updater'), '@napi-rs/canvas'];
 // Walk dependencies the way Node resolves them: nearest node_modules first,
 // then each parent up to the project root.
 function resolvePackage(name, fromDir) {
@@ -54,6 +55,13 @@ function resolvePackage(name, fromDir) {
     const candidate = path.join(dir, 'node_modules', name);
     if (fs.existsSync(path.join(candidate, 'package.json'))) return candidate;
     if (dir === root || dir === path.dirname(dir)) throw new Error(`Cannot resolve ${name} from ${fromDir}`);
+  }
+}
+function resolveOptionalPackage(name, fromDir) {
+  for (let dir = fromDir; ; dir = path.dirname(dir)) {
+    const candidate = path.join(dir, 'node_modules', name);
+    if (fs.existsSync(path.join(candidate, 'package.json'))) return candidate;
+    if (dir === root || dir === path.dirname(dir)) return null;
   }
 }
 const packages = new Set();
@@ -64,6 +72,10 @@ while (pending.length) {
   packages.add(dir);
   const manifest = JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8'));
   for (const dep of Object.keys(manifest.dependencies || {})) pending.push(resolvePackage(dep, dir));
+  for (const dep of Object.keys(manifest.optionalDependencies || {})) {
+    const optionalPackage = resolveOptionalPackage(dep, dir);
+    if (optionalPackage) pending.push(optionalPackage);
+  }
 }
 for (const dir of packages) {
   const relative = path.relative(root, dir);

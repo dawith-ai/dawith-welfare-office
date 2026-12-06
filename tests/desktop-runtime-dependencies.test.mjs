@@ -41,3 +41,12 @@ test('desktop runtime imports are production dependencies', () => {
   const undeclared = [...imports].filter((name) => !packageJson.dependencies?.[name]);
   assert.deepEqual(undeclared, [], 'Electron runtime packages must be listed under dependencies');
 });
+
+test('lightweight PDF.js runtime bundles its optional Node canvas polyfill', () => {
+  const pdfjsPackage = JSON.parse(fs.readFileSync(path.join(root, 'node_modules/pdfjs-dist/package.json'), 'utf8'));
+  const buildScript = fs.readFileSync(path.join(root, 'scripts/build-lite.mjs'), 'utf8');
+
+  assert.ok(pdfjsPackage.optionalDependencies?.['@napi-rs/canvas'], 'PDF.js must declare the Node canvas polyfill');
+  assert.match(buildScript, /'@napi-rs\/canvas'/, 'lightweight runtime must include PDF.js canvas polyfill');
+  assert.match(buildScript, /manifest\.optionalDependencies/, 'lightweight runtime must copy installed platform-specific optional packages');
+});
