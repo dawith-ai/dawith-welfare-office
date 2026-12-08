@@ -16,6 +16,10 @@
     "test:forms-site": "node tests/forms-site-smoke.mjs",
     "legal:build": "node scripts/build-legal-pages.mjs",
     "rea:audit": "node scripts/rea-audit.mjs",
+    "predist:win": "node scripts/prune-unused-korean-ocr-model.mjs",
+    "predist:win:setup": "node scripts/prune-unused-korean-ocr-model.mjs",
+    "predist:win:portable": "node scripts/prune-unused-korean-ocr-model.mjs",
+    "predist:win:lite": "node scripts/prune-unused-korean-ocr-model.mjs",
     "desktop": "electron desktop/main.mjs",
     "dist:win": "node scripts/build-lite.mjs",
     "dist:win:setup": "electron-builder --win nsis --x64 --config.compression=maximum --publish never",
@@ -90,8 +94,7 @@
       "!node_modules/@hyzyla/pdfium/**",
       "!node_modules/sharp/**",
       "!node_modules/zxing-wasm/**",
-      "!node_modules/@img/**",
-      "!node_modules/@tesseract.js-data/kor/4.0.0/**"
+      "!node_modules/@img/**"
     ],
     "directories": {
       "output": "dist"
