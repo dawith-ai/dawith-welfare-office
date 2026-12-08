@@ -2,6 +2,7 @@ import path from 'node:path';
 import fs from 'node:fs';
 import os from 'node:os';
 import { fileURLToPath } from 'node:url';
+import { gunzipSync } from 'node:zlib';
 import JSZip from 'jszip';
 import { PatchType, TextRun, patchDocument } from 'docx';
 import { PDFDocument, rgb } from 'pdf-lib';
@@ -158,7 +159,7 @@ async function kordocApi() {
 
 async function readHwpText(data) {
   const module = await import('../public/vendor/rhwp/rhwp.js');
-  rhwpReady ||= module.default({ module_or_path: fs.readFileSync(new URL('../public/vendor/rhwp/rhwp_bg.wasm', import.meta.url)) });
+  rhwpReady ||= module.default({ module_or_path: gunzipSync(fs.readFileSync(new URL('../public/vendor/rhwp/rhwp_bg.wasm.gz', import.meta.url))) });
   await rhwpReady;
   const document = new module.HwpDocument(new Uint8Array(data));
   try {
@@ -333,7 +334,8 @@ async function getKoreanOcrWorker() {
         import('tesseract.js'),
         import('@tesseract.js-data/kor'),
       ]);
-      const worker = await createWorker('kor', 1, { langPath: languageData.langPath, gzip: languageData.gzip, cachePath: koreanOcrCachePath });
+      const compactLanguagePath = path.join(path.dirname(languageData.langPath), `${path.basename(languageData.langPath)}_best_int`);
+      const worker = await createWorker('kor', 1, { langPath: compactLanguagePath, gzip: languageData.gzip, cachePath: koreanOcrCachePath });
       await worker.setParameters({ tessedit_pageseg_mode: String(PSM.SPARSE_TEXT), preserve_interword_spaces: '1' });
       return worker;
     })().catch((error) => {
@@ -663,7 +665,7 @@ export async function analyzeImportedTemplate({ fileName, data } = {}) {
 
 async function convertHwpToHwpx(data) {
   const { default: initialize, HwpDocument } = await import('../public/vendor/rhwp/rhwp.js');
-  rhwpReady ||= initialize({ module_or_path: fs.readFileSync(new URL('../public/vendor/rhwp/rhwp_bg.wasm', import.meta.url)) });
+  rhwpReady ||= initialize({ module_or_path: gunzipSync(fs.readFileSync(new URL('../public/vendor/rhwp/rhwp_bg.wasm.gz', import.meta.url))) });
   await rhwpReady;
   const document = new HwpDocument(new Uint8Array(data));
   try { return document.exportHwpx(); }
