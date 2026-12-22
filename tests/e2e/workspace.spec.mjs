@@ -221,8 +221,12 @@ test('공개 사회복지관 사례 의뢰서 HWP에서 표 입력란을 추출�
   expect(fields.length, `Expected structured fields from the real HWP table, got ${JSON.stringify(analysis.analysis.fields)}`).toBeGreaterThanOrEqual(35);
   expect(analysis.analysis.coverage.structuredCandidates).toBeGreaterThanOrEqual(fields.length);
   expect(analysis.analysis.coverage.structuredWriteTargetsVerified).toBeGreaterThanOrEqual(35);
+  expect(analysis.analysis.coverage.structuredCandidatesNotMapped).toBeGreaterThanOrEqual(1);
+  expect(analysis.analysis.coverage.reviewRequired).toBe(true);
+  expect(analysis.analysis.warnings.join(' ')).toContain('자동 입력 목록에서 뺐습니다');
   expect(fields.some((field) => field.label.includes('성 명'))).toBe(true);
   expect(fields.some((field) => field.label.includes('담당자 의견'))).toBe(true);
+  expect(fields.some((field) => field.label.includes('연락처'))).toBe(true);
   expect(fields.some((field) => field.label === '성명 (2번째 행)')).toBe(true);
   expect(fields.some((field) => field.label === '건강상태 (4번째 행)')).toBe(true);
 
